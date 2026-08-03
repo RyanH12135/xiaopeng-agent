@@ -1,0 +1,384 @@
+/* 小鹏 AI 出行服务管家 · 前端逻辑（接入真实 API） */
+(function () {
+  "use strict";
+
+  const API = "";
+  let sessionId = null;
+  let currentMode = "driver";
+  let pendingConfirmation = null;
+  let ws = null;
+
+  const $ = (id) => document.getElementById(id);
+  const chatList = $("chat-list");
+  const toolList = $("tool-list");
+  const planList = $("plan-list");
+  const safetyList = $("safety-list");
+  const input = $("input");
+  const sendBtn = $("send-btn");
+
+  // ---------------- 工具函数 ----------------
+
+  async function api(path, body) {
+    const resp = await fetch(API + path, {
+      method: body ? "POST" : "GET",
+      headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!resp.ok) throw new Error(path + " -> " + resp.status);
+    return resp.json();
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+
+  const STATUS_ICON = {
+    executing: "⏳",
+    success: "✅",
+    blocked: "❌",
+    waiting_confirmation: "⚠️",
+    failed: "❌",
+  };
+
+  function updateClock() {
+    const d = new Date();
+    $("clock").textContent =
+      d.toLocaleTimeString("zh-CN", { hour12: false }).slice(0, 5);
+  }
+
+  // ---------------- 初始化 ----------------
+
+  async function init() {
+    updateClock();
+    setInterval(updateClock, 10000);
+    try {
+      const health = await api("/api/health");
+      setConn(health.status === "healthy");
+      const sess = await api("/api/sessions", { mode: currentMode });
+      sessionId = sess.session_id;
+      const scenarios = await api("/api/scenarios");
+      renderScenarioButtons(scenarios);
+      connectWs();
+      setMode(currentMode);
+    } catch (e) {
+      setConn(false);
+      addSystemMsg("⚠️ 无法连接后端服务，请确认服务已启动（python run.py）");
+    }
+  }
+
+  function setConn(ok) {
+    $("conn-dot").classList.toggle("online", ok);
+    $("conn-text").textContent = ok ? "服务在线" : "未连接";
+  }
+
+  function connectWs() {
+    try {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${proto}://${location.host}/ws/${sessionId}`);
+      ws.onopen = () => setConn(true);
+      ws.onclose = () => { setConn(false); setTimeout(connectWs, 3000); };
+      ws.onmessage = (ev) => {
+        const event = JSON.parse(ev.data);
+        if (event.event === "agent_started") typing(true);
+        if (event.event === "response_completed") typing(false);
+      };
+    } catch (e) { /* 忽略，REST 仍可用 */ }
+  }
+
+  // ---------------- 场景 ----------------
+
+  function renderScenarioButtons(scenarios) {
+    const box = $("scenario-buttons");
+    box.innerHTML = "";
+    scenarios.forEach((s) => {
+      const btn = document.createElement("button");
+      btn.className = "scenario-btn";
+      btn.textContent = s.title;
+      btn.dataset.id = s.id;
+      btn.onclick = () => activateScenario(s);
+      box.appendChild(btn);
+    });
+  }
+
+  async function activateScenario(scenario) {
+    setMode(scenario.mode);
+    const data = await api(`/api/sessions/${sessionId}/scenarios/${scenario.id}`);
+    renderWorld(data.world);
+    addSystemMsg(`▶ 已加载场景：${scenario.title}（${scenario.description}）`);
+    clearRightPanel();
+    // 自动发送示例话语，方便评委一键体验
+    await sendMessage(scenario.sample_utterance);
+  }
+
+  // ---------------- 对话 ----------------
+
+  async function sendMessage(text) {
+    if (!sessionId || !text.trim()) return;
+    addMsg("user", esc(text.trim()));
+    typing(true);
+    try {
+      const resp = await api(`/api/sessions/${sessionId}/chat`, { message: text.trim() });
+      typing(false);
+      renderResponse(resp);
+    } catch (e) {
+      typing(false);
+      addSystemMsg("⚠️ 请求失败：" + e.message);
+    }
+  }
+
+  function renderResponse(resp) {
+    // 回复气泡
+    const sceneTag = resp.scene ? `<span class="scene-tag">[${sceneLabel(resp.scene)}]</span>` : "";
+    addMsg("agent", sceneTag + esc(resp.user_reply), resp.planner);
+
+    // 工具执行
+    if (resp.tool_results && resp.tool_results.length) {
+      renderTools(resp.tool_results);
+    }
+    // 服务计划
+    if (resp.service_plan && resp.service_plan.length) {
+      renderPlan(resp.service_plan);
+    }
+    // 安全告警
+    if (resp.safety_alerts && resp.safety_alerts.length) {
+      renderSafety(resp.safety_alerts);
+    } else {
+      safetyList.innerHTML = '<div class="empty safe-ok">🟢 无安全告警</div>';
+    }
+    // 确认卡片
+    if (resp.requires_confirmation && resp.confirmation) {
+      pendingConfirmation = resp.confirmation;
+      showConfirm(resp.confirmation);
+    }
+    // 状态刷新
+    if (resp.world_after) renderWorld(resp.world_after);
+  }
+
+  function addMsg(role, html, planner) {
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    const tag = planner === "llm" ? "小P·AI" : (role === "user" ? "你" : "小P");
+    div.innerHTML = `<div class="avatar">${role === "user" ? "你" : "小P"}</div>
+      <div class="bubble">${html}</div>`;
+    chatList.appendChild(div);
+    chatList.scrollTop = chatList.scrollHeight;
+  }
+
+  function addSystemMsg(text) {
+    const div = document.createElement("div");
+    div.className = "msg agent";
+    div.innerHTML = `<div class="avatar">小P</div><div class="bubble" style="color:var(--muted);font-size:12px">${esc(text)}</div>`;
+    chatList.appendChild(div);
+    chatList.scrollTop = chatList.scrollHeight;
+  }
+
+  function typing(on) {
+    const t = chatList.querySelector(".typing");
+    if (on && !t) {
+      const div = document.createElement("div");
+      div.className = "msg agent";
+      div.innerHTML = `<div class="avatar">小P</div><div class="bubble"><div class="typing"><i></i><i></i><i></i></div></div>`;
+      chatList.appendChild(div);
+      chatList.scrollTop = chatList.scrollHeight;
+    } else if (!on && t) {
+      t.closest(".msg").remove();
+    }
+  }
+
+  // ---------------- 右栏渲染 ----------------
+
+  function renderTools(results) {
+    toolList.innerHTML = "";
+    results.forEach((r) => {
+      const div = document.createElement("div");
+      div.className = "tool-item";
+      const icon = STATUS_ICON[r.status] || "·";
+      const cls = r.status === "success" ? "success" : r.status === "blocked" || r.status === "failed" ? "blocked" : "waiting";
+      div.innerHTML = `
+        <div class="t-head"><span class="t-name">${icon} ${esc(r.tool_name)}</span>
+        <span class="t-status ${cls}">${STATUS_LABEL[r.status] || r.status}</span></div>
+        <div class="t-reason">${esc(r.summary)}</div>
+        ${r.data && r.data.safe_alternative ? `<div class="t-safe">✓ 替代方案：${esc(r.data.safe_alternative)}</div>` : ""}`;
+      toolList.appendChild(div);
+    });
+  }
+
+  const STATUS_LABEL = {
+    success: "已完成",
+    blocked: "已拦截",
+    waiting_confirmation: "等待确认",
+    failed: "失败",
+    executing: "执行中",
+  };
+
+  function renderPlan(steps) {
+    planList.innerHTML = "";
+    steps.forEach((s) => {
+      const div = document.createElement("div");
+      div.className = "plan-step";
+      div.innerHTML = `<span class="step-n">${s.step}</span><span>${esc(s.action)}<br/><small>${esc(s.detail)}</small></span>`;
+      planList.appendChild(div);
+    });
+  }
+
+  function renderSafety(alerts) {
+    safetyList.innerHTML = "";
+    alerts.forEach((a) => {
+      const div = document.createElement("div");
+      div.className = "safety-item " + a.level;
+      div.textContent = (a.level === "critical" ? "🔴 " : "🟠 ") + a.message;
+      safetyList.appendChild(div);
+    });
+  }
+
+  function clearRightPanel() {
+    toolList.innerHTML = '<div class="empty">暂无工具调用</div>';
+    planList.innerHTML = '<div class="empty">等待任务…</div>';
+    safetyList.innerHTML = '<div class="empty safe-ok">🟢 无安全告警</div>';
+    pendingConfirmation = null;
+    $("confirm-overlay").classList.add("hidden");
+  }
+
+  // ---------------- 确认卡片 ----------------
+
+  function showConfirm(confirmation) {
+    const body = $("confirm-body");
+    const tc = confirmation.tool_call || {};
+    body.innerHTML = `
+      <p>${esc(confirmation.prompt)}</p>
+      <div style="margin-top:10px">
+        <div class="kv"><span>操作</span><span>${esc(tc.tool || "")}</span></div>
+        <div class="kv"><span>参数</span><span>${esc(JSON.stringify(tc.args || {}))}</span></div>
+      </div>`;
+    $("confirm-overlay").classList.remove("hidden");
+  }
+
+  $("confirm-yes").onclick = async () => {
+    $("confirm-overlay").classList.add("hidden");
+    await sendMessage("确认");
+  };
+  $("confirm-no").onclick = async () => {
+    $("confirm-overlay").classList.add("hidden");
+    await sendMessage("取消");
+  };
+
+  // ---------------- 车辆状态渲染 ----------------
+
+  function renderWorld(world) {
+    const v = world.vehicle || {};
+    const e = world.env || {};
+    const mode = world.mode || "driver";
+    const isRide = mode === "robotaxi";
+
+    $("mode-tag").textContent = mode === "robotaxi" ? "Robotaxi" : "车主自驾";
+
+    const batteryClass =
+      v.battery_pct <= 15 ? "danger" : v.battery_pct <= 30 ? "warn" : "";
+    let html = `
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="stat-label">速度</div>
+          <div class="stat-value">${v.speed_kmh ?? 0}<small> km/h</small></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">电量</div>
+          <div class="stat-value">${Math.round(v.battery_pct ?? 0)}<small>%</small></div>
+          <div class="bar"><i class="${batteryClass}" style="width:${v.battery_pct ?? 0}%"></i></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">续航</div>
+          <div class="stat-value">${Math.round(v.estimated_range_km ?? 0)}<small> km</small></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">驾驶时长</div>
+          <div class="stat-value">${v.continuous_driving_min ?? 0}<small> min</small></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">空调</div>
+          <div class="stat-value">${Math.round(v.cabin_temp_c ?? 24)}<small>°C ${v.ac_on === false ? "关" : "开"}</small></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">儿童座椅</div>
+          <div class="stat-value">${v.child_seat_occupied ? "👶 占用" : "—"}</div>
+        </div>
+        <div class="stat-card stat-wide">
+          <div class="stat-label">位置</div>
+          <div class="stat-value" style="font-size:13px">${esc(v.location || "—")}</div>
+        </div>
+        <div class="stat-card stat-wide">
+          <div class="stat-label">天气 / 路况</div>
+          <div class="stat-value" style="font-size:13px">${esc(e.weather || "—")} · ${TRAFFIC_LABEL[e.traffic_level] || esc(e.traffic_level || "—")}</div>
+        </div>
+      </div>`;
+
+    if (isRide && world.ride) {
+      const r = world.ride;
+      html += `<div class="ride-card">
+        <h4>🚕 Robotaxi 订单 <span class="ride-status">${RIDE_STATUS_LABEL[r.status] || r.status}</span></h4>
+        <div class="row"><span>订单号</span><span>${esc(r.order_id || "—")}</span></div>
+        <div class="row"><span>司机</span><span>${esc(r.driver_name || "—")} ${esc(r.plate_number || "")}</span></div>
+        <div class="row"><span>上车点</span><span>${esc(r.pickup_point || "—")}</span></div>
+        <div class="row"><span>目的地</span><span>${esc(r.destination || "—")}</span></div>
+        <div class="row"><span>预计费用</span><span>¥${r.fee_estimate_cny ?? 0}</span></div>
+      </div>`;
+    }
+    $("vehicle-body").innerHTML = html;
+  }
+
+  const TRAFFIC_LABEL = { smooth: "畅通", moderate: "缓行", heavy: "拥堵", severe: "严重拥堵" };
+  const RIDE_STATUS_LABEL = {
+    idle: "无订单", waiting: "等待接驾", driver_assigned: "司机已接单",
+    arrived: "车辆已到达", in_progress: "行程中", completed: "已完成", cancelled: "已取消",
+  };
+
+  // ---------------- 模式切换 ----------------
+
+  function setMode(mode) {
+    currentMode = mode;
+    document.querySelectorAll(".mode-btn").forEach((b) =>
+      b.classList.toggle("active", b.dataset.mode === mode)
+    );
+    if (sessionId && mode !== sessionMode) {
+      api(`/api/sessions/${sessionId}/mode`, { mode }).then(() => {});
+    }
+  }
+  let sessionMode = "driver";
+  document.querySelectorAll(".mode-btn").forEach((b) => {
+    b.onclick = () => {
+      sessionMode = b.dataset.mode;
+      setMode(b.dataset.mode);
+      clearRightPanel();
+      addSystemMsg(`已切换到 ${b.dataset.mode === "robotaxi" ? "Robotaxi 乘客服务" : "车主自驾"} 模式`);
+    };
+  });
+
+  // ---------------- 事件绑定 ----------------
+
+  sendBtn.onclick = () => {
+    const text = input.value;
+    input.value = "";
+    sendMessage(text);
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") sendBtn.click();
+  });
+  $("reset-btn").onclick = async () => {
+    await api(`/api/sessions/${sessionId}/reset`, {});
+    clearRightPanel();
+    chatList.innerHTML = "";
+    addSystemMsg("已重置会话，可重新开始体验");
+  };
+
+  function sceneLabel(scene) {
+    return {
+      fatigue_driving: "疲劳驾驶提醒", family_trip: "亲子出行",
+      long_range_charging: "长途补能", commute_arrival: "通勤到达前准备",
+      robotaxi_cant_find: "找不到车", pickup_abnormal: "上车点异常",
+      dest_change: "临时改目的地", passenger_help: "乘客不适或求助", general: "通用",
+    }[scene] || scene;
+  }
+
+  init();
+})();

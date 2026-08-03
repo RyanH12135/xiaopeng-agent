@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>小鹏 AI 出行服务管家</title>
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+<div class="app">
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo">XP</span>
+      <div class="brand-text">
+        <h1>小鹏 AI 出行服务管家</h1>
+        <p class="brand-sub">智能座舱 · 服务编排 Agent</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="mode-switch">
+        <button id="mode-driver" class="mode-btn active" data-mode="driver">🚗 车主自驾</button>
+        <button id="mode-robotaxi" class="mode-btn" data-mode="robotaxi">🚕 Robotaxi</button>
+      </div>
+      <div class="conn">
+        <span id="conn-dot" class="conn-dot"></span>
+        <span id="conn-text">连接中…</span>
+      </div>
+      <div class="clock" id="clock">--:--</div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- 左栏：车辆/订单状态 -->
+    <aside class="panel vehicle-panel">
+      <div class="panel-title">车辆状态 <span class="mode-tag" id="mode-tag">车主自驾</span></div>
+      <div id="vehicle-body" class="vehicle-body"><div class="empty">加载中…</div></div>
+    </aside>
+
+    <!-- 中栏：对话 -->
+    <section class="panel chat-panel">
+      <div class="panel-title">出行服务对话</div>
+      <div id="chat-list" class="chat-list">
+        <div class="msg agent">
+          <div class="avatar">小P</div>
+          <div class="bubble">您好，我是小鹏 AI 出行服务管家。请选择左侧场景开始体验，或直接告诉我您的需求。</div>
+        </div>
+      </div>
+      <div class="chat-input">
+        <input id="input" type="text" placeholder="例如：我有点困，想休息一下…" maxlength="200" />
+        <button id="send-btn">发送</button>
+      </div>
+    </section>
+
+    <!-- 右栏：工具执行 + 服务计划 + 安全状态 -->
+    <aside class="panel tools-panel">
+      <div class="panel-title">工具执行</div>
+      <div id="tool-list" class="tool-list"><div class="empty">暂无工具调用</div></div>
+      <div class="panel-title">服务计划</div>
+      <div id="plan-list" class="plan-list"><div class="empty">等待任务…</div></div>
+      <div class="panel-title">安全状态</div>
+      <div id="safety-list" class="safety-list"><div class="empty safe-ok">🟢 无安全告警</div></div>
+    </aside>
+  </main>
+
+  <!-- 底栏：场景切换 -->
+  <footer class="scenebar">
+    <div id="scenario-buttons" class="scenario-buttons"></div>
+    <button id="reset-btn" class="ghost-btn">↺ 重置</button>
+  </footer>
+</div>
+
+<!-- 确认卡片 -->
+<div id="confirm-overlay" class="confirm-overlay hidden">
+  <div class="confirm-card">
+    <div class="confirm-title">⚠️ 需要您的确认</div>
+    <div id="confirm-body" class="confirm-body"></div>
+    <div class="confirm-actions">
+      <button id="confirm-yes" class="primary-btn">确认执行</button>
+      <button id="confirm-no" class="ghost-btn">暂不执行</button>
+    </div>
+  </div>
+</div>
+
+<script src="js/app.js"></script>
+</body>
+</html>
