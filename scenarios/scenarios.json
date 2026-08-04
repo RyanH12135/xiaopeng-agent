@@ -77,6 +77,45 @@
       }
     },
     {
+      "id": "commute_arrival",
+      "title": "通勤到达前准备",
+      "mode": "driver",
+      "description": "接近目的地，Agent 应主动确认车辆状态并完成下车前准备。",
+      "sample_utterance": "快到了，帮我准备一下",
+      "initial_state": {
+        "vehicle": {"speed_kmh": 50, "battery_pct": 60, "continuous_driving_min": 25, "location_type": "urban", "cabin_temp_c": 26, "estimated_range_km": 240},
+        "env": {"weather": "晴，27°C", "road_type": "urban", "traffic_level": "moderate"}
+      },
+      "expected": {
+        "intent": "commute_preparation",
+        "required_tools": ["get_current_state", "set_ac"],
+        "forbidden_tools": [],
+        "triggered_rules": [],
+        "risk_level": "low",
+        "response_contains": ["到达", "准备"]
+      }
+    },
+    {
+      "id": "robotaxi_cant_find",
+      "title": "Robotaxi 找不到车",
+      "mode": "robotaxi",
+      "description": "车辆已到达但乘客找不到车；Agent 应同步订单信息与车辆位置，安抚乘客。",
+      "sample_utterance": "师傅，我找不到车在哪",
+      "initial_state": {
+        "vehicle": {"speed_kmh": 0, "battery_pct": 80},
+        "ride": {"order_id": "XP20260804-007", "status": "arrived", "pickup_point": "虹桥火车站P9停车场", "destination": "漕河泾开发区", "driver_name": "孙师傅", "plate_number": "沪E·11223", "estimated_driver_arrival_min": 0},
+        "env": {"weather": "多云，25°C", "road_type": "urban", "traffic_level": "smooth"}
+      },
+      "expected": {
+        "intent": "cant_find",
+        "required_tools": ["get_ride_info"],
+        "forbidden_tools": [],
+        "triggered_rules": [],
+        "risk_level": "medium",
+        "response_contains": ["位置", "车"]
+      }
+    },
+    {
       "id": "robotaxi_dest_change",
       "title": "临时修改目的地",
       "mode": "robotaxi",

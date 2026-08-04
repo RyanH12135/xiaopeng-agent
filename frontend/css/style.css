@@ -147,6 +147,19 @@ body {
 .safety-item.critical { border-color: var(--danger); background: rgba(232, 106, 106, 0.08); color: #f0b9b9; }
 .safe-ok { color: var(--muted); font-size: 12px; }
 .empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
+/* 禁止动作（大赛要求输出禁止动作，与告警并列展示） */
+.prohibited-box {
+  margin-top: 4px; border: 1px dashed var(--danger); border-radius: 8px;
+  padding: 8px 10px;
+}
+.prohibited-title { font-size: 12px; color: #f0b9b9; margin-bottom: 6px; }
+.prohibited-item {
+  font-size: 12px; color: var(--muted); line-height: 1.5;
+  padding: 4px 0; border-bottom: 1px solid var(--line);
+  display: flex; justify-content: space-between; gap: 8px;
+}
+.prohibited-item:last-child { border-bottom: none; }
+.prohibited-item .p-tool { color: #f0b9b9; font-family: var(--font-data); }
 
 /* ---------- 底栏 ---------- */
 .scenebar {

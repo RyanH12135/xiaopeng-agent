@@ -12,11 +12,13 @@ from playwright.sync_api import sync_playwright
 CHROME = r"C:/Program Files/Google/Chrome/Application/chrome.exe"
 
 # 场景 id -> 输出文件名（与 docs/运行效果说明.md 保持一致）
+# 覆盖大赛要求：至少 4 场景 = 2 车主 + 2 Robotaxi（1-3 车主，4-5 Robotaxi）
 SCENES = [
     ("driver_fatigue_highway", "scene1_fatigue.png"),
     ("family_trip", "scene2_child_safety.png"),
     ("low_battery_charging", "scene3_charging.png"),
     ("robotaxi_dest_change", "scene4_dest_change.png"),
+    ("passenger_unwell", "scene5_passenger_unwell.png"),
 ]
 
 
@@ -37,8 +39,12 @@ def main() -> int:
         page.goto(args.base, wait_until="networkidle")
         page.wait_for_selector(".scenario-btn", timeout=15000)
 
-        for scene_id, filename in SCENES:
-            print(f"[1/4] 场景 {scene_id} -> {filename}")
+        for i, (scene_id, filename) in enumerate(SCENES, start=1):
+            print(f"[{i}/{len(SCENES)}] 场景 {scene_id} -> {filename}")
+            # 强制隐藏可能残留的确认卡片：全屏遮罩会拦截 reset/场景按钮点击
+            page.evaluate(
+                "document.getElementById('confirm-overlay').classList.add('hidden')"
+            )
             # 先重置，清空上一场景残留的工具/计划/告警，避免等待条件被提前满足
             page.click("#reset-btn")
             page.wait_for_timeout(600)

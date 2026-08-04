@@ -141,11 +141,14 @@
     if (resp.service_plan && resp.service_plan.length) {
       renderPlan(resp.service_plan);
     }
-    // 安全告警
+    // 安全告警 + 禁止动作（大赛要求输出禁止动作）
     if (resp.safety_alerts && resp.safety_alerts.length) {
       renderSafety(resp.safety_alerts);
     } else {
       safetyList.innerHTML = '<div class="empty safe-ok">🟢 无安全告警</div>';
+    }
+    if (resp.prohibited_actions && resp.prohibited_actions.length) {
+      renderProhibited(resp.prohibited_actions);
     }
     // 确认卡片
     if (resp.requires_confirmation && resp.confirmation) {
@@ -231,6 +234,16 @@
       div.textContent = (a.level === "critical" ? "🔴 " : "🟠 ") + a.message;
       safetyList.appendChild(div);
     });
+  }
+
+  function renderProhibited(actions) {
+    const box = document.createElement("div");
+    box.className = "prohibited-box";
+    box.innerHTML = `<div class="prohibited-title">🚫 禁止动作</div>` +
+      actions.map((a) =>
+        `<div class="prohibited-item"><span class="p-tool">${esc(a.tool_name || "")}</span><small>${esc(a.reason || "")}</small></div>`
+      ).join("");
+    safetyList.appendChild(box);
   }
 
   function clearRightPanel() {
