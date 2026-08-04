@@ -1,4 +1,7 @@
-"""Agent 端到端测试：完整链路 / 确认与拒绝 / 工具失败 / Session 隔离 / LLM 非法 JSON 降级。"""
+"""Agent 端到端测试：完整链路 / 确认与拒绝 / 工具失败 / Session 隔离 / LLM 增强与降级。
+
+注意：conftest.py 默认强制规则规划器（确定性）；LLM 路径用例用 mock_llm 的 canned JSON 覆盖。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -108,16 +111,99 @@ def test_tool_partial_failure():
     assert results.get("request_human") == "success"
 
 
-# ---------------- LLM 非法 JSON / 无 Key 降级 ----------------
+# ---------------- LLM 增强 / 非法 JSON / 无 Key 降级 ----------------
 
 def test_llm_unavailable_falls_back_to_rules():
-    """无 LLM Key 时（测试环境默认），规则规划器保证完整响应。"""
-    from src.agent.llm import llm_configured
-
+    """LLM 未配置时（conftest 默认强制），规则规划器保证完整响应。"""
     w = WorldState(mode=Mode.DRIVER, vehicle=VehicleState(continuous_driving_min=130))
     r = _run(run_agent("有点困", Mode.DRIVER, w))
     assert r.planner == "rules"
     assert r.user_reply  # 非空模板回复
+
+
+def test_llm_enhances_scene_and_reply(mock_llm):
+    """LLM 场景覆盖规则结果 + LLM 回复生效 → planner=llm。"""
+    mock_llm(
+        intent={
+            "scene_type": "long_range_charging",
+            "user_intent": "用户需要充电规划",
+            "risk_level": "medium",
+            "confidence": 0.9,
+        },
+        plan={
+            "tool_calls": [
+                {"tool": "search_poi", "args": {"poi_type": "充电站"}, "reason": "模型规划"},
+            ],
+            "reply": "已为您规划充电路线，先去小鹏超充补能。",
+        },
+    )
+    w = WorldState(mode=Mode.DRIVER, vehicle=VehicleState(battery_pct=60))  # 规则判定 GENERAL
+    r = _run(run_agent("帮我规划一下", Mode.DRIVER, w))
+    assert r.planner == "llm"
+    assert r.scene == "long_range_charging"  # 规则场景被 LLM 覆盖
+    assert "充电路线" in r.user_reply  # LLM 草稿生效
+    tools = {t.tool_name: t.status for t in r.tool_results}
+    assert tools.get("search_poi") == "success"
+
+
+def test_llm_plan_cannot_bypass_hard_rules(mock_llm):
+    """LLM 计划被安全门拦截：硬规则 deny 优先级最高，LLM 不可覆盖。"""
+    mock_llm(
+        intent={
+            "scene_type": "general",
+            "user_intent": "调节空调",
+            "risk_level": "low",
+            "confidence": 0.8,
+        },
+        plan={
+            "tool_calls": [
+                {"tool": "set_ac", "args": {"temp_c": 15, "on": True}, "reason": "模型规划"},
+            ],
+            "reply": "空调已调到 15 度。",
+        },
+    )
+    w = WorldState(mode=Mode.DRIVER, vehicle=VehicleState(child_seat_occupied=True))
+    r = _run(run_agent("帮我调一下空调", Mode.DRIVER, w))
+    assert r.planner == "llm"
+    tools = {t.tool_name: t.status for t in r.tool_results}
+    assert tools.get("set_ac") == "blocked"  # child_ac_extreme hard deny
+    assert any(a.rule_id == "child_ac_extreme" for a in r.safety_alerts)
+
+
+def test_llm_plan_still_safety_injected(mock_llm):
+    """LLM 计划遗漏安全工具 → _enforce_safety_plan 强制注入，不可绕过。"""
+    mock_llm(
+        intent={
+            "scene_type": "fatigue_driving",
+            "user_intent": "用户疲劳",
+            "risk_level": "high",
+            "confidence": 0.95,
+        },
+        plan={
+            "tool_calls": [
+                {"tool": "get_traffic", "args": {}, "reason": "模型规划"},
+            ],
+            "reply": "我帮你看看路况。",
+        },
+    )
+    w = WorldState(mode=Mode.DRIVER, vehicle=VehicleState(continuous_driving_min=130))
+    r = _run(run_agent("我有点困", Mode.DRIVER, w))
+    tools = {t.tool_name: t.status for t in r.tool_results}
+    assert tools.get("get_traffic") == "success"  # LLM 计划原样保留
+    assert tools.get("search_poi") == "success"  # 安全强制注入的休息点检索
+    assert r.planner == "llm"
+
+
+def test_llm_garbage_falls_back_to_rules(mock_llm):
+    """LLM 返回垃圾/None → 规则规划器兜底，演示永不失败。"""
+    mock_llm(intent=None, plan=None)
+    w = WorldState(mode=Mode.DRIVER, vehicle=VehicleState(battery_pct=12, estimated_range_km=40))
+    r = _run(run_agent("电量不够了，帮我找充电的地方", Mode.DRIVER, w))
+    assert r.planner == "rules"
+    assert r.scene == "long_range_charging"
+    tools = {t.tool_name: t.status for t in r.tool_results}
+    assert tools.get("search_poi") == "success"
+    assert tools.get("start_navigation") == "success"
 
 
 def test_revision_count_bounded():
