@@ -12,7 +12,7 @@
 - **双规划器降级**：LLM 可用时增强编排；LLM 失败/无 Key 时，规则规划器（场景关键词 + 工具链模板）跑完整流程，**演示永不失败**
 - **二次确认机制**：取消订单、修改目的地等不可逆操作必须用户确认
 - **12 个模拟工具**：车控 / 导航 / Robotaxi / 安全服务四类，统一 ToolMetadata + ToolResult + state_patch
-- **8 个标准演示场景**：评委一键加载，含预期结果断言
+- **10 个一键演示场景**（覆盖大赛全部 8 个推荐标准场景）：评委一键加载，含预期结果断言
 
 ## 快速启动（本地）
 
@@ -61,8 +61,9 @@ python run.py
 .\.venv\Scripts\python -m pytest tests\ -q
 ```
 
-42 个用例：工具层（正常/非法参数/模式越权/模拟失败/状态更新）、
-安全层（10 规则 + LLM 不可覆盖硬规则）、Agent 层（全链路/确认与拒绝/部分失败/降级/Session 隔离）。
+46 个用例：工具层（正常/非法参数/模式越权/模拟失败/状态更新）、
+安全层（10 规则 + LLM 不可覆盖硬规则）、Agent 层（全链路/确认与拒绝/部分失败/LLM 增强与降级/Session 隔离）。
+测试默认强制规则规划器（确定性、无网络、无成本），LLM 路径用 canned JSON mock 覆盖（tests/conftest.py）。
 
 ## 项目结构
 
@@ -76,17 +77,27 @@ src/
 └── models/         # 领域模型（state/tools/schemas）
 frontend/           # 座舱 HUD 模拟界面（原生 HTML/CSS/JS）
 scenarios/          # 8 个演示场景（含 expected 预期）
-tests/              # 42 个测试用例
+tests/              # 46 个测试用例
 deploy/             # Docker 部署
+tools/              # api_smoke.py（HTTP 冒烟）/ screenshots.py（前端 E2E 截图）/ retry_push.sh
 ```
 
 ## 项目文档
 
 - [docs/STAR介绍.md](docs/STAR介绍.md) — 参赛 STAR 介绍
-- [docs/技术方案报告.md](docs/技术方案报告.md) — 技术方案报告
-- [docs/运行效果说明.md](docs/运行效果说明.md) — 4 场景运行效果 + 截图
-- [docs/演示视频脚本.md](docs/演示视频脚本.md) — 3-5 分钟演示视频分镜
+- [docs/技术方案报告.pdf](docs/技术方案报告.pdf) — 技术方案报告 PDF（提交版，2 页）
+- [docs/运行效果说明.md](docs/运行效果说明.md) — 5 场景运行效果 + 截图（2 车主 + 3 Robotaxi）
+- [docs/演示视频脚本.md](docs/演示视频脚本.md) — 演示视频分镜（已按此自动录制）
+- [docs/video/demo.mp4](docs/video/demo.mp4) — 8 场景演示视频（约 3.3 分钟）
 - [deploy/aliyun-ecs.md](deploy/aliyun-ecs.md) — 阿里云 ECS 部署手册
+
+## 工具脚本
+
+- `tools/api_smoke.py` — HTTP 冒烟测试（真实 LLM 全链路）
+- `tools/screenshots.py` — Playwright 前端 E2E + 场景截图
+- `tools/record_demo.py` — 自动录制演示视频（需系统 ffmpeg）
+- `tools/md_to_pdf.py` — Markdown 转 PDF（Chrome headless）
+- `tools/retry_push.sh` — git push 重试脚本（GFW 下使用）
 
 ## 部署
 
