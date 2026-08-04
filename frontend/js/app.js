@@ -104,7 +104,7 @@
 
   async function activateScenario(scenario) {
     setMode(scenario.mode);
-    const data = await api(`/api/sessions/${sessionId}/scenarios/${scenario.id}`);
+    const data = await api(`/api/sessions/${sessionId}/scenarios/${scenario.id}`, {});
     renderWorld(data.world);
     addSystemMsg(`▶ 已加载场景：${scenario.title}（${scenario.description}）`);
     clearRightPanel();

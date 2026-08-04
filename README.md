@@ -80,6 +80,14 @@ tests/              # 42 个测试用例
 deploy/             # Docker 部署
 ```
 
+## 项目文档
+
+- [docs/STAR介绍.md](docs/STAR介绍.md) — 参赛 STAR 介绍
+- [docs/技术方案报告.md](docs/技术方案报告.md) — 技术方案报告
+- [docs/运行效果说明.md](docs/运行效果说明.md) — 4 场景运行效果 + 截图
+- [docs/演示视频脚本.md](docs/演示视频脚本.md) — 3-5 分钟演示视频分镜
+- [deploy/aliyun-ecs.md](deploy/aliyun-ecs.md) — 阿里云 ECS 部署手册
+
 ## 部署
 
 ```bash
