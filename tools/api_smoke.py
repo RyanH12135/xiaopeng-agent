@@ -64,11 +64,13 @@ async def main() -> None:
         print("[confirm] after destination:", dest)
         assert dest == "静安寺", f"确认后目的地应为静安寺，实际 {dest}"
 
-        # 5. WebSocket 心跳握手
+        # 5. WebSocket 心跳握手（host 从 BASE 解析，支持公网地址）
         try:
             import websockets  # type: ignore
+            from urllib.parse import urlparse
 
-            async with websockets.connect(f"ws://127.0.0.1:{BASE.rsplit(':', 1)[-1]}/ws/{sid}"):
+            netloc = urlparse(BASE).netloc  # host:port
+            async with websockets.connect(f"ws://{netloc}/ws/{sid}"):
                 print("[ws] connect OK")
         except ImportError:
             print("[ws] websockets 库未安装，跳过")

@@ -1,12 +1,13 @@
 """REST API 路由。"""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ..agent.routes import run_agent, run_confirmation
+from ..agent.routes import run_agent_stream, run_confirmation
 from ..agent.scenarios import all_scenarios, get_scenario
 from ..core.config import settings
 from ..models.schemas import Mode
@@ -15,6 +16,59 @@ from .sessions import STORE, classify_confirmation
 from .websocket import MANAGER, make_event
 
 router = APIRouter(prefix="/api")
+
+# 节点 → WebSocket 阶段事件映射（不含思维链，只推送可解释摘要）
+_NODE_EVENT_MAP = {
+    "intent_analyzer": "intent_detected",
+    "plan_generator": "plan_created",
+    "safety_gate": "safety_checked",
+    "tool_executor": "tool_completed",
+    "result_validator": "validated",
+    "response_generator": "response_completed",
+}
+
+
+def _stage_summary(node: str, updates: dict) -> dict:
+    """把节点状态子集转成可解释摘要（不包含模型思考过程）。"""
+    if node == "intent_analyzer":
+        intent = updates.get("intent", {}) or {}
+        return {
+            "scene": intent.get("scene", "general"),
+            "risk_level": intent.get("risk_level", "low"),
+            "intent": intent.get("user_intent", ""),
+        }
+    if node == "plan_generator":
+        calls = updates.get("tool_calls", [])
+        return {"plan_steps": len(calls), "tools": [t.tool for t in calls]}
+    if node == "safety_gate":
+        blocked = [
+            r.tool_name for r in updates.get("tool_results", []) if r.status == "blocked"
+        ]
+        return {
+            "gate_decision": updates.get("_gate_decision", "allow"),
+            "alerts": len(updates.get("safety_alerts", [])),
+            "blocked": blocked,
+        }
+    if node == "tool_executor":
+        done = [
+            {"tool": r.tool_name, "status": r.status}
+            for r in updates.get("tool_results", [])
+            if r.status in ("success", "failed", "blocked", "waiting_confirmation")
+        ]
+        return {"tools": done}
+    if node == "result_validator":
+        return {"errors": len(updates.get("errors", []))}
+    if node == "response_generator":
+        resp = updates.get("final_response")
+        if resp is None:
+            return {}
+        return {
+            "reply": resp.user_reply,
+            "scene": resp.scene,
+            "planner": resp.planner,
+            "requires_confirmation": resp.requires_confirmation,
+        }
+    return {}
 
 
 class CreateSessionRequest(BaseModel):
@@ -129,6 +183,28 @@ async def chat(session_id: str, req: ChatRequest):
 
     # 确认流程：存在待确认操作且用户回复为确认/取消
     if session.pending_confirmation is not None:
+        # 确认请求过期（5 分钟）→ 丢弃，需重新发起操作
+        if (
+            session.pending_confirmation.expires_at is not None
+            and datetime.now() > session.pending_confirmation.expires_at
+        ):
+            session.pending_confirmation = None
+            if classify_confirmation(req.message) is not None:
+                response = AgentResponse(
+                    user_reply="您之前的操作确认已过期，请重新发起该操作，我会再次为您确认。",
+                    mode=session.mode.value,
+                    scene="general",
+                    planner="rules",
+                    world_before=session.world.model_dump(mode="json"),
+                    world_after=session.world.model_dump(mode="json"),
+                )
+                session.history.append({"role": "assistant", "content": response.user_reply})
+                await MANAGER.emit(
+                    session_id,
+                    make_event("response_completed", session_id, {"reply": response.user_reply}),
+                )
+                return response
+            # 用户发了新内容 → 当作普通对话继续
         verdict = classify_confirmation(req.message)
         if verdict is not None:
             response = await run_confirmation(
@@ -147,28 +223,28 @@ async def chat(session_id: str, req: ChatRequest):
             )
             return response
 
-    # 普通对话
-    response = await run_agent(
-        req.message, session.mode, session.world, session_id=session_id
+    # 普通对话（携带多轮历史，支持连续追问；流式推送阶段事件）
+    async def _on_node(node: str, updates: dict) -> None:
+        event = _NODE_EVENT_MAP.get(node)
+        if event is None:
+            return
+        await MANAGER.emit(
+            session_id, make_event(event, session_id, _stage_summary(node, updates))
+        )
+
+    response = await run_agent_stream(
+        req.message,
+        session.mode,
+        session.world,
+        session_id=session_id,
+        history=session.history,
+        on_node=_on_node,
     )
 
     # 更新会话状态
     session.world = _restore_world(session.mode, response)
     session.pending_confirmation = response.confirmation
     session.history.append({"role": "assistant", "content": response.user_reply})
-
-    await MANAGER.emit(
-        session_id,
-        make_event(
-            "response_completed",
-            session_id,
-            {
-                "reply": response.user_reply,
-                "scene": response.scene,
-                "planner": response.planner,
-            },
-        ),
-    )
     return response
 
 

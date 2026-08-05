@@ -73,6 +73,14 @@
     $("conn-text").textContent = ok ? "服务在线" : "未连接";
   }
 
+  const STAGE_LABEL = {
+    intent_detected: "正在识别需求…",
+    plan_created: "正在规划服务方案…",
+    safety_checked: "正在检查安全条件…",
+    tool_completed: "正在执行服务工具…",
+    validated: "正在校验执行结果…",
+  };
+
   function connectWs() {
     try {
       const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -81,24 +89,56 @@
       ws.onclose = () => { setConn(false); setTimeout(connectWs, 3000); };
       ws.onmessage = (ev) => {
         const event = JSON.parse(ev.data);
-        if (event.event === "agent_started") typing(true);
-        if (event.event === "response_completed") typing(false);
+        if (event.event === "agent_started") {
+          typing(true, "正在连接服务…");
+        } else if (event.event === "tool_completed" && event.data && event.data.tools) {
+          const done = event.data.tools
+            .map((t) => `${t.tool}${t.status === "success" ? "✅" : t.status === "blocked" || t.status === "failed" ? "❌" : ""}`)
+            .join(" ");
+          typing(true, done ? `正在执行：${done}` : "正在执行服务工具…");
+        } else if (STAGE_LABEL[event.event]) {
+          typing(true, STAGE_LABEL[event.event]);
+        } else if (event.event === "response_completed") {
+          typing(false);
+        }
       };
     } catch (e) { /* 忽略，REST 仍可用 */ }
   }
 
   // ---------------- 场景 ----------------
 
+  const MODE_GROUP = {
+    driver: { label: "🚗 车主自驾", items: [] },
+    robotaxi: { label: "🤖 Robotaxi 乘客", items: [] },
+  };
+
   function renderScenarioButtons(scenarios) {
     const box = $("scenario-buttons");
     box.innerHTML = "";
+    const groups = {
+      driver: MODE_GROUP.driver.items.slice(0, 0),
+      robotaxi: MODE_GROUP.robotaxi.items.slice(0, 0),
+    };
     scenarios.forEach((s) => {
-      const btn = document.createElement("button");
-      btn.className = "scenario-btn";
-      btn.textContent = s.title;
-      btn.dataset.id = s.id;
-      btn.onclick = () => activateScenario(s);
-      box.appendChild(btn);
+      (groups[s.mode] = groups[s.mode] || []).push(s);
+    });
+    Object.entries(groups).forEach(([mode, list]) => {
+      if (!list || !list.length) return;
+      const wrap = document.createElement("div");
+      wrap.className = "scenario-group";
+      const title = document.createElement("div");
+      title.className = "scenario-group-title";
+      title.textContent = MODE_GROUP[mode] ? MODE_GROUP[mode].label : mode;
+      wrap.appendChild(title);
+      list.forEach((s) => {
+        const btn = document.createElement("button");
+        btn.className = "scenario-btn";
+        btn.textContent = s.title;
+        btn.dataset.id = s.id;
+        btn.onclick = () => activateScenario(s);
+        wrap.appendChild(btn);
+      });
+      box.appendChild(wrap);
     });
   }
 
@@ -128,10 +168,51 @@
     }
   }
 
+  const RISK_ORDER = { low: 0, medium: 1, high: 2, critical: 3 };
+  const RISK_LABEL = { medium: "中风险", high: "较高风险", critical: "高风险" };
+
+  function maxRiskLevel(alerts) {
+    let maxLv = "low";
+    (alerts || []).forEach((a) => {
+      if (RISK_ORDER[a.level] > RISK_ORDER[maxLv]) maxLv = a.level;
+    });
+    return maxLv;
+  }
+
+  function typewrite(el, fullText) {
+    el.textContent = "";
+    let n = 0;
+    const step = Math.max(1, Math.ceil(fullText.length / 60));
+    const timer = setInterval(() => {
+      n += step;
+      el.textContent = fullText.slice(0, n);
+      chatList.scrollTop = chatList.scrollHeight;
+      if (n >= fullText.length) {
+        clearInterval(timer);
+        el.textContent = fullText;
+      }
+    }, 18);
+  }
+
   function renderResponse(resp) {
-    // 回复气泡
+    // 风险级别标签（safety_alerts 最高级）
+    const riskLv = maxRiskLevel(resp.safety_alerts);
+    const riskTag = riskLv !== "low"
+      ? `<span class="risk-tag ${riskLv}">${riskLv === "critical" ? "🔴" : riskLv === "high" ? "🟠" : "🟡"} ${RISK_LABEL[riskLv]}</span>`
+      : "";
+    // 回复气泡（打字机逐字展示）
     const sceneTag = resp.scene ? `<span class="scene-tag">[${sceneLabel(resp.scene)}]</span>` : "";
-    addMsg("agent", sceneTag + esc(resp.user_reply), resp.planner);
+    const div = addMsg("agent", "", resp.planner);
+    const bubble = div.querySelector(".bubble");
+    if (sceneTag || riskTag) {
+      const tags = document.createElement("div");
+      tags.className = "msg-tags";
+      tags.innerHTML = sceneTag + riskTag;
+      bubble.appendChild(tags);
+    }
+    const textEl = document.createElement("span");
+    bubble.appendChild(textEl);
+    typewrite(textEl, resp.user_reply);
 
     // 工具执行
     if (resp.tool_results && resp.tool_results.length) {
@@ -162,11 +243,11 @@
   function addMsg(role, html, planner) {
     const div = document.createElement("div");
     div.className = "msg " + role;
-    const tag = planner === "llm" ? "小P·AI" : (role === "user" ? "你" : "小P");
     div.innerHTML = `<div class="avatar">${role === "user" ? "你" : "小P"}</div>
       <div class="bubble">${html}</div>`;
     chatList.appendChild(div);
     chatList.scrollTop = chatList.scrollHeight;
+    return div;
   }
 
   function addSystemMsg(text) {
@@ -177,14 +258,27 @@
     chatList.scrollTop = chatList.scrollHeight;
   }
 
-  function typing(on) {
+  function typing(on, stageText) {
     const t = chatList.querySelector(".typing");
     if (on && !t) {
       const div = document.createElement("div");
       div.className = "msg agent";
-      div.innerHTML = `<div class="avatar">小P</div><div class="bubble"><div class="typing"><i></i><i></i><i></i></div></div>`;
+      div.innerHTML = `<div class="avatar">小P</div><div class="bubble"><div class="typing"><i></i><i></i><i></i></div>${stageText ? `<div class="stage-line">${esc(stageText)}</div>` : ""}</div>`;
       chatList.appendChild(div);
       chatList.scrollTop = chatList.scrollHeight;
+    } else if (on && t) {
+      // 阶段事件到达时更新状态行（保留打字动画）
+      const bubble = t.closest(".bubble");
+      let line = bubble.querySelector(".stage-line");
+      if (stageText) {
+        if (!line) {
+          line = document.createElement("div");
+          line.className = "stage-line";
+          bubble.appendChild(line);
+        }
+        line.textContent = stageText;
+        chatList.scrollTop = chatList.scrollHeight;
+      }
     } else if (!on && t) {
       t.closest(".msg").remove();
     }

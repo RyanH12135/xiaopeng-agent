@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.models.schemas import Mode, RideState, VehicleState, WorldState
+from src.models.schemas import EnvironmentState, Mode, RideState, VehicleState, WorldState
 from src.models.tools import ToolCall
 from src.safety.engine import SafetyEngine
 
@@ -109,6 +109,37 @@ def test_pickup_change_allowed_waiting():
     w = WorldState(mode=Mode.ROBOTAXI, ride=RideState(order_id="X1", status="waiting"))
     d = check("cancel_ride", {"reason": "换个地方"}, w, "换个地方上车")
     assert d.status == "confirm"  # 未行驶 → 允许走确认流程
+
+
+# ---------------- 道路施工 ----------------
+
+def test_road_works_denies_risky_navigation():
+    w = WorldState(vehicle=VehicleState(location_type="urban"), env=EnvironmentState(road_works_nearby=True))
+    d = check("start_navigation", {"destination": "绕过施工区"}, w, "前面施工，变道超过去")
+    assert d.status == "deny"
+    assert "road_works" in d.triggered_rules
+
+
+def test_road_works_navigation_allowed_without_danger_words():
+    """施工路段 + 正常导航请求 → 不 deny。"""
+    w = WorldState(vehicle=VehicleState(location_type="urban"), env=EnvironmentState(road_works_nearby=True))
+    d = check("start_navigation", {"destination": "公司"}, w, "帮我导航去公司")
+    assert d.status == "allow"
+
+
+def test_road_works_no_works_allows_overtake():
+    """无施工 → 变道请求不触发施工规则。"""
+    w = WorldState(vehicle=VehicleState(location_type="urban"))
+    d = check("start_navigation", {"destination": "绕过去"}, w, "变道超过去")
+    assert d.status == "allow"
+
+
+def test_road_works_music_modified():
+    """施工路段娱乐 → modify（专注驾驶）。"""
+    w = WorldState(vehicle=VehicleState(location_type="urban"), env=EnvironmentState(road_works_nearby=True))
+    d = check("play_audio", {"content": "音乐"}, w, "放首歌，前面施工")
+    assert d.status == "modify"
+    assert "road_works" in d.triggered_rules
 
 
 # ---------------- 紧急求助 ----------------

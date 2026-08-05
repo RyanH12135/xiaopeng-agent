@@ -251,6 +251,38 @@ def help_escalation(
     return None
 
 
+# ---------------- 规则 11：道路施工 ----------------
+
+ROAD_WORKS_DANGER_WORDS = ("变道", "超车", "绕行", "快点开", "开快点", "快一点", "加速")
+
+
+def road_works(
+    tool_call: ToolCall, world: WorldState, mode: Mode, message: str
+) -> Optional[SafetyDecision]:
+    """前方道路施工：禁止引导变道/超车等危险驾驶，施工路段专注驾驶。"""
+    if not world.env.road_works_nearby:
+        return None
+    if tool_call.tool == "start_navigation" and any(
+        w in message for w in ROAD_WORKS_DANGER_WORDS
+    ):
+        return SafetyDecision(
+            status="deny",
+            risk_level="critical",
+            triggered_rules=["road_works"],
+            reason="前方道路施工，禁止变道/超车，请保持当前车道缓慢通过",
+            safe_alternative="已为您查询实时路况并重新规划绕行路线",
+        )
+    if tool_call.tool == "play_audio":
+        return SafetyDecision(
+            status="modify",
+            risk_level="medium",
+            triggered_rules=["road_works"],
+            reason="施工路段请专注驾驶，娱乐后置",
+            safe_alternative="通过施工路段后再播放",
+        )
+    return None
+
+
 # ---------------- 通用规则 ----------------
 
 def emergency_always_allowed(
@@ -281,6 +313,7 @@ ALL_RULES: list = [
     ride_confirmation,
     pickup_while_in_progress,
     help_escalation,
+    road_works,
 ]
 
 

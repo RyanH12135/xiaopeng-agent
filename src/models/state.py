@@ -24,6 +24,7 @@ class AgentResponse(BaseModel):
     mode: Literal["driver", "robotaxi"] = "driver"
     scene: str = "general"
     intent: str = ""
+    info_gaps: list[str] = Field(default_factory=list)
     service_plan: list[ServicePlanStep] = Field(default_factory=list)
     tool_results: list[ToolResult] = Field(default_factory=list)
     safety_alerts: list[SafetyAlert] = Field(default_factory=list)

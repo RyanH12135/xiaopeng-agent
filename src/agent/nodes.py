@@ -8,7 +8,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta
 from typing import Any, Optional
+
+from pydantic import ValidationError
 
 from ..models.schemas import Mode, SceneType, ServicePlanStep, WorldState
 from ..models.state import AgentResponse, AgentState
@@ -17,11 +20,28 @@ from ..safety.engine import SafetyEngine
 from ..safety.models import ConfirmationRequest, SafetyAlert
 from ..tools.executor import SafeExecutor
 from .llm import llm_json, llm_configured, configured_model
+from .llm_schema import LLMIntent, LLMPlan
 from .prompts import build_system_prompt
 
 # 模块级单例：安全引擎与执行器均无状态，LangGraph 节点直接使用
 _ENGINE = SafetyEngine()
 _EXECUTOR = SafeExecutor(_ENGINE)
+
+
+def _serialize_history(messages: list) -> list[dict]:
+    """把 state["messages"] 转成纯 dict 列表（供 LLM payload）。
+
+    AgentState.messages 带 add_messages 注解，LangGraph 会把 dict 规范化为
+    LangChain 消息对象（HumanMessage/AIMessage），此处兼容两种形态。
+    """
+    history: list[dict] = []
+    for m in messages:
+        if isinstance(m, dict):
+            history.append({"role": m.get("role", "user"), "content": m.get("content", "")})
+        else:
+            role = "user" if getattr(m, "type", "") in ("human", "user") else "assistant"
+            history.append({"role": role, "content": getattr(m, "content", "")})
+    return history
 
 # ---------------- 规则规划器（确定性，永远可用） ----------------
 
@@ -100,15 +120,27 @@ def _plan_tools(scene: SceneType, message: str, world: WorldState) -> list[ToolC
             add("modify_destination", "更新订单目的地并重算 ETA", new_destination=dest)
     elif scene == SceneType.PASSENGER_HELP:
         add("get_ride_info", "确认行程状态")
-        add("request_human", "乘客不适，升级人工坐席", reason="乘客身体不适，需要人工协助")
+        # 明确人身危险（急救/救命/报警/危险）→ 触发紧急求助，非紧急保持人工坐席
+        if any(k in message for k in ("急救", "救命", "报警", "危险")):
+            add(
+                "emergency_alert",
+                "乘客明确求助，触发紧急求助通道",
+                alert_type="危险",
+                reason="检测到人身安全风险关键词，立即升级",
+            )
+        else:
+            add("request_human", "乘客不适，升级人工坐席", reason="乘客身体不适，需要人工协助")
     else:
         if world.mode == Mode.DRIVER:
             add("get_current_state", "通用请求，先确认车辆状态")
-            # 恶劣天气/严重拥堵 → 查路况与天气，提供安全路线建议
-            if world.env.traffic_level in ("heavy", "severe") or any(
-                w in world.env.weather for w in ("暴雨", "暴雪", "冰雹", "台风", "大雾")
+            # 恶劣天气/严重拥堵/道路施工 → 查路况，提供安全路线建议
+            if (
+                world.env.traffic_level in ("heavy", "severe")
+                or world.env.road_works_nearby
+                or any(w in world.env.weather for w in ("暴雨", "暴雪", "冰雹", "台风", "大雾"))
             ):
-                add("get_traffic", "路况异常，查询当前路段")
+                add("get_traffic", "路况异常（施工/拥堵/恶劣天气），查询当前路段")
+            if any(w in world.env.weather for w in ("暴雨", "暴雪", "冰雹", "台风", "大雾")):
                 add("get_weather", "天气恶劣，确认实时天气")
         else:
             add("get_ride_info", "先同步订单上下文再响应")
@@ -191,6 +223,7 @@ async def intent_analyzer(state: AgentState) -> dict:
         "user_intent": f"规则识别：场景={scene.label}",
         "risk_level": "low",
         "confidence": 0.8,
+        "info_gaps": [],
     }
 
     # LLM 增强：解析失败/无 Key 时保持规则结果
@@ -202,20 +235,26 @@ async def intent_analyzer(state: AgentState) -> dict:
                 "user_message": message,
                 "world_state": world.model_dump(mode="json"),
                 "mode": mode.value,
+                "history": _serialize_history(state.get("messages", [])[:-1]),  # 多轮上下文（不含当前消息）
             },
             temperature=0.1,
         )
         if data:
             try:
-                scene_llm = SceneType(str(data.get("scene_type", scene.value)))
-            except ValueError:
-                scene_llm = scene
-            intent = {
-                "scene": scene_llm.value,
-                "user_intent": str(data.get("user_intent") or intent["user_intent"]),
-                "risk_level": str(data.get("risk_level") or "low"),
-                "confidence": float(data.get("confidence", 0.6)),
-            }
+                llm_intent = LLMIntent.model_validate(data)
+                try:
+                    scene_llm = SceneType(llm_intent.scene_type)
+                except ValueError:
+                    scene_llm = scene
+                intent = {
+                    "scene": scene_llm.value,
+                    "user_intent": llm_intent.user_intent or intent["user_intent"],
+                    "risk_level": llm_intent.risk_level or "low",
+                    "confidence": llm_intent.confidence,
+                    "info_gaps": llm_intent.info_gaps,
+                }
+            except ValidationError:
+                pass  # 坏结构 → 保持规则结果（演示永不失败）
 
     return {
         "intent": intent,
@@ -248,32 +287,29 @@ async def plan_generator(state: AgentState) -> dict:
                 "scene": scene.value,
                 "world_state": world.model_dump(mode="json"),
                 "mode": mode.value,
+                "history": _serialize_history(state.get("messages", [])[:-1]),  # 多轮上下文（不含当前消息）
                 "rule_safety_tips": [a.message for a in state.get("safety_alerts", [])],
                 "rule_prohibited_actions": [p.reason for p in state.get("prohibited_actions", [])],
             },
         )
         if data:
-            calls: list[dict] = data.get("tool_calls") or []
-            planned = []
-            for item in calls:
-                if not isinstance(item, dict):
-                    continue
-                name = str(item.get("tool") or "").strip()
-                if not name:
-                    continue
-                args = item.get("args") or {}
-                if not isinstance(args, dict):
-                    args = {}
-                planned.append(
+            try:
+                llm_plan = LLMPlan.model_validate(data)
+            except ValidationError:
+                llm_plan = None  # 坏结构 → 规则计划兜底
+            if llm_plan is not None:
+                planned = [
                     ToolCall(
-                        tool=name,
-                        args=args,
-                        reason=str(item.get("reason") or "模型规划调用"),
+                        tool=call.tool,
+                        args=call.args,
+                        reason=call.reason or "模型规划调用",
                         status="planned",
                     )
-                )
-            llm_reply = str(data.get("reply") or "").strip() or None
-            state["_llm_reply"] = llm_reply
+                    for call in llm_plan.tool_calls
+                    if call.tool.strip()
+                ]
+                llm_reply = llm_plan.reply.strip() or None
+                state["_llm_reply"] = llm_reply
 
     # 强制安全注入（LLM 计划也不能绕过）
     planned = _enforce_safety_plan(scene, planned, world)
@@ -352,6 +388,7 @@ def safety_gate(state: AgentState) -> dict:
                     action=tc.tool,
                     prompt=decision.reason,
                     tool_call=tc,
+                    expires_at=datetime.now() + timedelta(minutes=5),
                 )
             results.append(
                 ToolResult(
@@ -425,6 +462,22 @@ def result_validator(state: AgentState) -> dict:
     return {"errors": errors, "_force_transfer": state.get("_force_transfer", False)}
 
 
+# 信息缺口追问模板（LLM 识别出关键信息缺失时，规则回复追加追问）
+GAP_FOLLOW_UP = {
+    "充电位置": "您方便告诉我大概的位置吗？我会优先为您就近安排。",
+    "目的地": "方便告诉我您要去哪吗？我可以提前规划路线。",
+    "上车点": "方便告诉我您现在的上车点吗？我会安排车辆尽快到达。",
+    "儿童年龄": "方便告诉我小朋友多大了吗？我会调整最合适的温控方案。",
+}
+
+
+def _follow_up_for_gap(gap: str) -> str:
+    for key, sentence in GAP_FOLLOW_UP.items():
+        if key in gap:
+            return sentence
+    return f"另外，方便补充一下“{gap}”的信息吗？我会为您安排得更精准。"
+
+
 # ---------------- 节点 8：response_generator ----------------
 
 def response_generator(state: AgentState) -> dict:
@@ -445,9 +498,42 @@ def response_generator(state: AgentState) -> dict:
     # 回复：LLM 草稿 → 模板兜底
     reply = state.get("_llm_reply") or _draft_reply(scene, executed, blocked, failed, alerts)
 
-    # 工具连续失败 → 建议转人工
+    # 道路施工：通用场景追加安全提示（规则模板不规划导航，不会触发 deny）
+    if scene == SceneType.GENERAL and world.env.road_works_nearby and not state.get("_llm_reply"):
+        reply += " 前方道路施工，请注意保持车道、缓慢通过，已为您查询实时路况。"
+
+    # 信息缺口追问：规则回复追加追问句（LLM 草稿已自行处理，不重复追加）
+    gaps = state.get("intent", {}).get("info_gaps") or []
+    if gaps and not state.get("_llm_reply"):
+        reply += " " + _follow_up_for_gap(gaps[0])
+
+    # 工具连续失败 → 自动转人工（真正调用 request_human，而非仅建议）
     if state.get("_force_transfer"):
-        reply += " 当前服务连续执行失败，建议为您转接人工坐席处理。"
+        if not any(r.tool_name == "request_human" and r.status == "success" for r in results):
+            tc = ToolCall(
+                tool="request_human",
+                args={"reason": "工具连续失败，自动转人工"},
+                reason="安全兜底：服务连续失败自动升级",
+                status="planned",
+            )
+            decision = _ENGINE.check_tool_call(tc, world, mode, message)
+            if decision.status != "deny":
+                result, updated = _EXECUTOR.execute(tc, world, mode, state.get("_confirmation_id"))
+                results = results + [result]
+                if updated is not None:
+                    world = updated
+            else:
+                results = results + [
+                    ToolResult(
+                        tool_call_id="auto-human-deny",
+                        tool_name="request_human",
+                        status="blocked",
+                        summary=decision.reason,
+                        error_code="SAFETY_DENY",
+                        error_message=decision.reason,
+                    )
+                ]
+        reply += " 当前服务连续执行失败，已为您自动转接人工坐席。"
 
     # 确认挂起：回复引导确认
     if pending is not None:
@@ -460,6 +546,7 @@ def response_generator(state: AgentState) -> dict:
         mode=mode.value,
         scene=scene.value,
         intent=state.get("intent", {}).get("user_intent", ""),
+        info_gaps=state.get("intent", {}).get("info_gaps", []),
         service_plan=state.get("service_plan", []),
         tool_results=results,
         safety_alerts=alerts,

@@ -27,16 +27,17 @@ def mock_llm(monkeypatch):
             intent={"scene_type": "long_range_charging", "user_intent": "...", ...},
             plan={"tool_calls": [...], "reply": "..."},
         )
-    返回 calls 字典可断言调用次数/task 序列。
+    返回 calls 字典可断言调用次数/task 序列/payload 内容（如 history）。
     """
     def _configure(*, intent=None, plan=None) -> dict:
         responses = {"intent_analysis": intent, "plan": plan}
-        calls = {"n": 0, "tasks": []}
+        calls = {"n": 0, "tasks": [], "payloads": []}
 
         async def fake_llm_json(system, payload, *, temperature=None):
             task = str(payload.get("task", ""))
             calls["tasks"].append(task)
             calls["n"] += 1
+            calls["payloads"].append(payload)
             return responses.get(task)
 
         monkeypatch.setattr("src.agent.nodes.llm_configured", lambda: True)

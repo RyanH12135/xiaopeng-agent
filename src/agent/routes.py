@@ -1,7 +1,7 @@
-"""Agent 入口：run_agent / run_confirmation，供 API 层调用。"""
+"""Agent 入口：run_agent / run_agent_stream / run_confirmation，供 API 层调用。"""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from ..models.schemas import Mode, WorldState
 from ..models.state import AgentResponse
@@ -25,12 +25,18 @@ def build_initial_state(
     session_id: str = "session-default",
     confirmation_id: Optional[str] = None,
     pending_confirmation: Optional[ConfirmationRequest] = None,
+    history: Optional[list[dict]] = None,
 ) -> dict[str, Any]:
-    """构造图初始状态。"""
+    """构造图初始状态。
+
+    history：最近对话轮次（不含当前消息），格式 [{"role": "user"/"assistant", "content": str}]，
+    取最近 6 轮；连续追问/指代（"刚才说的充电站"）依赖它。
+    """
+    history = (history or [])[-6:]
     return {
         "session_id": session_id,
         "user_message": message,
-        "messages": [{"role": "user", "content": message}],
+        "messages": history + [{"role": "user", "content": message}],
         "mode": mode.value,
         "world": world,
         "tool_calls": [],
@@ -59,11 +65,35 @@ async def run_agent(
     mode: Mode,
     world: WorldState,
     session_id: str = "session-default",
+    history: Optional[list[dict]] = None,
 ) -> AgentResponse:
-    """跑完整 Agent 流程（单轮）。"""
-    state = build_initial_state(message, mode, world, session_id)
+    """跑完整 Agent 流程（单轮，可携带历史上下文）。"""
+    state = build_initial_state(message, mode, world, session_id, history=history)
     result = await _get_graph().ainvoke(state)
     return result["final_response"]
+
+
+async def run_agent_stream(
+    message: str,
+    mode: Mode,
+    world: WorldState,
+    session_id: str = "session-default",
+    history: Optional[list[dict]] = None,
+    on_node: Optional[Callable[[str, dict[str, Any]], Awaitable[None]]] = None,
+) -> AgentResponse:
+    """流式执行完整 Agent 流程：每完成一个节点回调 on_node(node_name, updates)。
+
+    行为与 run_agent 完全一致，仅多出阶段回调（供 WebSocket 推送可解释进度）。
+    """
+    state = build_initial_state(message, mode, world, session_id, history=history)
+    final: Optional[AgentResponse] = None
+    async for chunk in _get_graph().astream(state, stream_mode="updates"):
+        for node_name, updates in chunk.items():
+            if on_node is not None:
+                await on_node(node_name, updates)
+            if node_name == "response_generator":
+                final = updates.get("final_response")
+    return final or (await run_agent(message, mode, world, session_id, history=history))
 
 
 async def run_confirmation(
