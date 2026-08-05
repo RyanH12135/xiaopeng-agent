@@ -1,7 +1,7 @@
 """REST API 路由。"""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api")
 
 # 节点 → WebSocket 阶段事件映射（不含思维链，只推送可解释摘要）
 _NODE_EVENT_MAP = {
+    "context_loader": "input_checked",
     "intent_analyzer": "intent_detected",
     "plan_generator": "plan_created",
     "safety_gate": "safety_checked",
@@ -28,8 +29,30 @@ _NODE_EVENT_MAP = {
 }
 
 
+def _extract_preferences(response: AgentResponse, prefs: dict) -> dict:
+    """R-4 用户偏好记忆：成功执行的确定性反馈写入会话偏好（最近反馈优先覆盖）。
+
+    仅记忆用户明确设定的合理值：空调 22~26°C、成功修改的目的地。
+    """
+    for t in response.tool_results:
+        if t.status != "success" or not isinstance(t.data, dict):
+            continue
+        if t.tool_name == "set_ac":
+            tc = t.data.get("temp_c")
+            if isinstance(tc, (int, float)) and 22 <= tc <= 26:
+                prefs["ac_temp"] = tc
+        elif t.tool_name == "modify_destination":
+            nd = str(t.data.get("new_destination", "")).strip()
+            if nd:
+                prefs["last_dest"] = nd
+    return prefs
+
+
 def _stage_summary(node: str, updates: dict) -> dict:
     """把节点状态子集转成可解释摘要（不包含模型思考过程）。"""
+    if node == "context_loader":
+        reason = updates.get("_input_blocked")
+        return {"blocked": bool(reason), "reason": reason or ""}
     if node == "intent_analyzer":
         intent = updates.get("intent", {}) or {}
         return {
@@ -217,6 +240,7 @@ async def chat(session_id: str, req: ChatRequest):
             )
             session.pending_confirmation = None
             session.world = _restore_world(session.mode, response)
+            _extract_preferences(response, session.preferences)  # 确认流同样记忆偏好
             session.history.append({"role": "assistant", "content": response.user_reply})
             await MANAGER.emit(
                 session_id, make_event("response_completed", session_id, {"reply": response.user_reply})
@@ -228,9 +252,22 @@ async def chat(session_id: str, req: ChatRequest):
         event = _NODE_EVENT_MAP.get(node)
         if event is None:
             return
-        await MANAGER.emit(
-            session_id, make_event(event, session_id, _stage_summary(node, updates))
-        )
+        summary = _stage_summary(node, updates)
+        await MANAGER.emit(session_id, make_event(event, session_id, summary))
+        # R-5 安全拦截独立事件：deny/escalate 时前端高亮是哪些规则拦截的
+        if (
+            node == "safety_gate"
+            and summary.get("gate_decision") in ("deny", "escalate")
+            and summary.get("blocked")
+        ):
+            await MANAGER.emit(
+                session_id,
+                make_event(
+                    "safety_blocked",
+                    session_id,
+                    {"decision": summary["gate_decision"], "blocked": summary["blocked"]},
+                ),
+            )
 
     response = await run_agent_stream(
         req.message,
@@ -239,12 +276,31 @@ async def chat(session_id: str, req: ChatRequest):
         session_id=session_id,
         history=session.history,
         on_node=_on_node,
+        preferences=session.preferences,
     )
 
     # 更新会话状态
     session.world = _restore_world(session.mode, response)
     session.pending_confirmation = response.confirmation
+    _extract_preferences(response, session.preferences)  # R-4 偏好记忆
     session.history.append({"role": "assistant", "content": response.user_reply})
+
+    # 防打扰（产品级做法：首次强提醒后 15 分钟内，任何疲劳提醒都降级为温和提示）
+    if response.scene == "fatigue_driving":
+        now = datetime.now()
+        last = session.last_fatigue_critical_at
+        in_window = last is not None and now < last + timedelta(minutes=15)
+        has_critical = any(
+            a.rule_id == "fatigue_warning" and a.level == "critical" for a in response.safety_alerts
+        )
+        if in_window and any(a.rule_id == "fatigue_warning" for a in response.safety_alerts):
+            for a in response.safety_alerts:
+                if a.rule_id == "fatigue_warning":
+                    a.level = "warning"
+            response.user_reply += "（已提醒过，请尽快休息）"
+            session.history[-1] = {"role": "assistant", "content": response.user_reply}
+        elif has_critical:
+            session.last_fatigue_critical_at = now
     return response
 
 

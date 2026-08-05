@@ -23,12 +23,17 @@ class SessionState:
         self.history: list[dict] = []
         self.active_scenario: Optional[str] = None
         self.created_at: datetime = datetime.now()
+        self.last_fatigue_critical_at: Optional[datetime] = None  # 防打扰：15 分钟内不重复强提醒
+        # R-4 用户偏好记忆：成功执行的确定性反馈（最近优先覆盖），LLM payload 注入
+        self.preferences: dict = {"ac_temp": None, "last_dest": None}
 
     def reset(self) -> None:
         self.world = WorldState(mode=self.mode)
         self.pending_confirmation = None
         self.history = []
         self.active_scenario = None
+        self.last_fatigue_critical_at = None
+        # 偏好是用户画像，重置会话不重置
 
 
 class SessionStore:

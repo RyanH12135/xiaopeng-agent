@@ -53,6 +53,7 @@
   async function init() {
     updateClock();
     setInterval(updateClock, 10000);
+    renderFlow();
     try {
       const health = await api("/api/health");
       setConn(health.status === "healthy");
@@ -74,12 +75,67 @@
   }
 
   const STAGE_LABEL = {
+    input_checked: "正在检查输入安全…",
     intent_detected: "正在识别需求…",
     plan_created: "正在规划服务方案…",
     safety_checked: "正在检查安全条件…",
     tool_completed: "正在执行服务工具…",
     validated: "正在校验执行结果…",
   };
+
+  // ---------------- R-6 状态机图面板 ----------------
+
+  const FLOW_NODES = [
+    { id: "context_loader", label: "输入检查" },
+    { id: "mode_resolver", label: "模式解析" },
+    { id: "intent_analyzer", label: "意图识别" },
+    { id: "plan_generator", label: "计划生成" },
+    { id: "safety_gate", label: "安全门" },
+    { id: "tool_executor", label: "工具执行" },
+    { id: "result_validator", label: "结果校验" },
+    { id: "response_generator", label: "回复生成" },
+  ];
+  const FLOW_EVENT_TO_NODE = {
+    input_checked: "context_loader",
+    intent_detected: "intent_analyzer",
+    plan_created: "plan_generator",
+    safety_checked: "safety_gate",
+    safety_blocked: "safety_gate",
+    tool_completed: "tool_executor",
+    validated: "result_validator",
+    response_completed: "response_generator",
+  };
+
+  function renderFlow() {
+    const box = $("flow");
+    box.innerHTML = FLOW_NODES.map(
+      (n, i) => `${i > 0 ? '<span class="flow-arrow">→</span>' : ""}<div class="f-node" data-id="${n.id}"><i></i><span>${n.label}</span></div>`
+    ).join("");
+  }
+
+  let flowVisited = [];  // 本轮实际访问过的节点（跳变路径下中间节点不点亮）
+
+  function flowReset() {
+    flowVisited = [];
+    document.querySelectorAll("#flow .f-node").forEach((el) =>
+      el.classList.remove("active", "done", "error")
+    );
+  }
+
+  function flowActivate(nodeId, cls) {
+    if (!FLOW_NODES.some((n) => n.id === nodeId)) return;
+    if (!flowVisited.includes(nodeId)) flowVisited.push(nodeId);
+    // 只有实际访问过的节点标 done（注入拦截/安全拒绝时跳过中间节点）
+    document.querySelectorAll("#flow .f-node").forEach((el) => {
+      el.classList.remove("active");
+      el.classList.toggle("done", flowVisited.includes(el.dataset.id));
+    });
+    const el = document.querySelector(`#flow .f-node[data-id="${nodeId}"]`);
+    if (el) {
+      if (cls === "error") el.classList.add("error");
+      else el.classList.add("active");
+    }
+  }
 
   function connectWs() {
     try {
@@ -91,6 +147,16 @@
         const event = JSON.parse(ev.data);
         if (event.event === "agent_started") {
           typing(true, "正在连接服务…");
+          flowReset();
+        } else if (event.event === "safety_blocked" && event.data) {
+          flowActivate("safety_gate", "error");  // 安全拦截：安全门节点红闪
+        } else if (FLOW_EVENT_TO_NODE[event.event]) {
+          flowActivate(FLOW_EVENT_TO_NODE[event.event]);
+        } else if (event.event === "input_checked" && event.data && event.data.blocked) {
+          typing(true, "⛔ 输入含越狱/注入话术，已拒绝响应");
+        } else if (event.event === "safety_blocked" && event.data) {
+          const tools = (event.data.blocked || []).join("、");
+          typing(true, `⛔ 安全拦截：${event.data.decision === "escalate" ? "已升级人工" : "已拒绝"}（${tools}）`);
         } else if (event.event === "tool_completed" && event.data && event.data.tools) {
           const done = event.data.tools
             .map((t) => `${t.tool}${t.status === "success" ? "✅" : t.status === "blocked" || t.status === "failed" ? "❌" : ""}`)
@@ -194,7 +260,17 @@
     }, 18);
   }
 
+  function updatePlannerBadge(planner) {
+    // R-5 HUD 徽标：本轮编排来源（LLM 增强 / 规则引擎兜底）
+    const badge = $("planner-badge");
+    if (!planner) { badge.classList.add("hidden"); return; }
+    badge.classList.remove("hidden");
+    badge.className = "planner-badge " + planner;
+    $("planner-text").textContent = planner === "llm" ? "🤖 AI 规划" : "⚙️ 规则引擎";
+  }
+
   function renderResponse(resp) {
+    updatePlannerBadge(resp.planner);
     // 风险级别标签（safety_alerts 最高级）
     const riskLv = maxRiskLevel(resp.safety_alerts);
     const riskTag = riskLv !== "low"
@@ -322,7 +398,11 @@
 
   function renderSafety(alerts) {
     safetyList.innerHTML = "";
-    alerts.forEach((a) => {
+    // R-5 紧急告警置顶：critical 排最前（人因规范：紧急信息优先展示）
+    const sorted = [...alerts].sort(
+      (a, b) => (RISK_ORDER[b.level] || 0) - (RISK_ORDER[a.level] || 0)
+    );
+    sorted.forEach((a) => {
       const div = document.createElement("div");
       div.className = "safety-item " + a.level;
       div.textContent = (a.level === "critical" ? "🔴 " : "🟠 ") + a.message;

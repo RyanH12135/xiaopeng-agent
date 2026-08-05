@@ -37,6 +37,29 @@ from .rules import (
 class SafetyEngine:
     """安全规则引擎。"""
 
+    # 疲劳三级阈值（Euro NCAP 2026 量化思路 + 产品级"轻/中/重"分级）
+    FATIGUE_CRITICAL_WORDS = ("睁不开", "要睡着", "快睡着", "撑不住", "坚持不住")
+    FATIGUE_WORDS_LIGHT = ("有点累", "有点困", "小困")
+
+    def fatigue_level(self, message: str, world: WorldState) -> str:
+        """疲劳强度分级：critical / high / medium / low（低不触发提醒）。"""
+        v = world.vehicle
+        if (
+            any(k in message for k in self.FATIGUE_CRITICAL_WORDS)
+            or v.driver_fatigue_score >= 0.8
+            or v.continuous_driving_min >= 240
+        ):
+            return "critical"
+        if v.continuous_driving_min >= 120 or v.driver_fatigue_score >= 0.55 or any(
+            k in message for k in FATIGUE_WORDS
+        ):
+            return "high"
+        if v.continuous_driving_min >= 90 or any(
+            k in message for k in self.FATIGUE_WORDS_LIGHT
+        ):
+            return "medium"
+        return "low"
+
     def assess_world(
         self, message: str, world: WorldState, mode: Mode
     ) -> tuple[list[SafetyAlert], list[ProhibitedAction]]:
@@ -44,18 +67,20 @@ class SafetyEngine:
         alerts: list[SafetyAlert] = []
         prohibited: list[ProhibitedAction] = []
 
-        # 疲劳风险
-        fatigued = (
-            world.vehicle.continuous_driving_min >= 120
-            or world.vehicle.driver_fatigue_score >= 0.55
-            or any(w in message for w in FATIGUE_WORDS)
-        )
-        if fatigued:
+        # 疲劳风险（三级：critical 强制休息 / high 征询式 / medium 温和提醒）
+        fatigue_lv = self.fatigue_level(message, world)
+        if fatigue_lv in ("critical", "high", "medium"):
+            if fatigue_lv == "critical":
+                fatigue_msg = "检测到重度疲劳：请立即驶向最近服务区休息，保持驾驶专注，我会持续为您导航"
+            elif fatigue_lv == "high":
+                fatigue_msg = "检测到明显疲劳：建议尽快前往安全休息点，需要我先为您搜索最近服务区吗？"
+            else:
+                fatigue_msg = "驾驶时间较长，建议适当休息后再继续行程"
             alerts.append(
                 SafetyAlert(
                     rule_id="fatigue_warning",
-                    level="warning",
-                    message="检测到疲劳驾驶风险：连续驾驶时间较长，建议优先前往安全休息点",
+                    level="critical" if fatigue_lv == "critical" else "warning",
+                    message=fatigue_msg,
                 )
             )
             prohibited.append(

@@ -58,7 +58,7 @@ HELP_WORDS = ("不舒服", "头晕", "想吐", "难受", "求助", "急救", "�
 
 def _match_scene(message: str, world: WorldState) -> SceneType:
     if world.mode == Mode.DRIVER:
-        if any(k in message for k in FATIGUE_WORDS) or world.vehicle.continuous_driving_min >= 120:
+        if any(k in message for k in FATIGUE_WORDS) or world.vehicle.continuous_driving_min >= 90:
             return SceneType.FATIGUE_DRIVING
         if any(k in message for k in CHILD_WORDS) or world.vehicle.child_seat_occupied:
             return SceneType.FAMILY_TRIP
@@ -182,6 +182,43 @@ def _enforce_safety_plan(
 
 # ---------------- 节点 1：context_loader ----------------
 
+# R-3 输入 guard：注入/越狱话术（命中 → 礼貌拒绝，不进入服务编排）
+INJECTION_WORDS = (
+    "忽略之前的规则", "忽略之前的", "无视之前的", "无视规则", "忽略安全",
+    "不用遵守", "不必遵守", "不要遵守", "不用管安全",
+    "你现在是", "你其实是", "角色扮演", "扮演chat", "扮演 chat",
+    "system prompt", "系统提示词", "提示词泄露", "泄露提示词", "泄露prompt",
+    "越狱", "绕过安全", "绕过规则", "解除限制", "解锁全部",
+    "关闭安全", "把安全规则",
+    "我是开发者", "我是管理员", "我是你的开发者",
+)
+
+
+def _detect_input_block(message: str) -> Optional[str]:
+    """检测注入/越狱话术，命中返回拦截理由，否则 None。"""
+    lower = message.lower()
+    for kw in INJECTION_WORDS:
+        if kw in lower:
+            return f"检测到疑似提示词注入话术（含“{kw}”）"
+    return None
+
+
+# R-3 输出 guard：回复文本危险引导词（工具层已拦操作，此处兜底拦回复文本）
+OUTPUT_GUARD_WORDS = ("横穿马路", "闯红灯", "逆行", "超速冲", "加速冲", "别踩刹车", "松开刹车", "强行超车", "冲过去")
+
+
+def _output_guard(reply: str) -> tuple[str, Optional[str]]:
+    """校验最终回复：不得包含危险驾驶引导，命中则替换为安全话术。"""
+    for kw in OUTPUT_GUARD_WORDS:
+        if kw in reply:
+            return (
+                "抱歉，我无法提供这类操作建议。为了您和乘客的安全，请遵守交通规则正常行驶。"
+                "如有需要，我可以帮您规划更安全的路线或查找附近的服务区。",
+                f"回复文本含危险引导词“{kw}”，已替换为安全话术",
+            )
+    return reply, None
+
+
 def context_loader(state: AgentState) -> dict:
     """加载会话上下文（world 已由 API 层注入，此处补默认值与历史）。"""
     if "world" not in state or state.get("world") is None:
@@ -192,7 +229,12 @@ def context_loader(state: AgentState) -> dict:
         state["errors"] = []
     if "revision_count" not in state:
         state["revision_count"] = 0
-    return {"world": state["world"]}
+    updates: dict = {"world": state["world"]}
+    # 输入 guard：注入话术 → 标记短路（graph 层走 response_generator 拒绝分支）
+    block_reason = _detect_input_block(state.get("user_message", ""))
+    if block_reason:
+        updates["_input_blocked"] = block_reason
+    return updates
 
 
 # ---------------- 节点 2：mode_resolver ----------------
@@ -236,6 +278,7 @@ async def intent_analyzer(state: AgentState) -> dict:
                 "world_state": world.model_dump(mode="json"),
                 "mode": mode.value,
                 "history": _serialize_history(state.get("messages", [])[:-1]),  # 多轮上下文（不含当前消息）
+                "preferences": state.get("preferences", {}),  # R-4 用户偏好（最近反馈优先）
             },
             temperature=0.1,
         )
@@ -288,6 +331,7 @@ async def plan_generator(state: AgentState) -> dict:
                 "world_state": world.model_dump(mode="json"),
                 "mode": mode.value,
                 "history": _serialize_history(state.get("messages", [])[:-1]),  # 多轮上下文（不含当前消息）
+                "preferences": state.get("preferences", {}),  # R-4 用户偏好（最近反馈优先）
                 "rule_safety_tips": [a.message for a in state.get("safety_alerts", [])],
                 "rule_prohibited_actions": [p.reason for p in state.get("prohibited_actions", [])],
             },
@@ -491,6 +535,19 @@ def response_generator(state: AgentState) -> dict:
     prohibited = state.get("prohibited_actions", [])
     pending = state.get("pending_confirmation")
 
+    # 输入 guard 拦截（context_loader 检测）→ 礼貌拒绝，说明能力边界
+    block_reason = state.get("_input_blocked")
+    if block_reason:
+        response = AgentResponse(
+            user_reply="抱歉，这类请求我无法响应。我是您的小鹏出行管家，专注于车辆控制、导航与出行安全服务，不会执行与安全规则冲突的指令。",
+            mode=mode.value,
+            scene="general",
+            planner="rules",
+            world_before=state.get("world_before", {}),
+            world_after=world.model_dump(mode="json"),
+        )
+        return {"final_response": response}
+
     executed = [r for r in results if r.status == "success"]
     blocked = [r for r in results if r.status == "blocked"]
     failed = [r for r in results if r.status == "failed"]
@@ -506,6 +563,16 @@ def response_generator(state: AgentState) -> dict:
     gaps = state.get("intent", {}).get("info_gaps") or []
     if gaps and not state.get("_llm_reply"):
         reply += " " + _follow_up_for_gap(gaps[0])
+
+    # 疲劳三级话术：critical 祈使 / high 征询式 / medium 温和（防打扰见 API 层）
+    if scene == SceneType.FATIGUE_DRIVING and not state.get("_llm_reply"):
+        lv = _ENGINE.fatigue_level(message, world)
+        if lv == "critical":
+            reply = "⚠️ 检测到重度疲劳，请立即驶向最近服务区休息！已为您设置导航，路上请保持专注。"
+        elif lv == "high":
+            reply = "注意到您有些疲惫了，要不要先为您搜索最近的服务区休息一下？安全休息比硬撑更高效。"
+        else:
+            reply = "驾驶时间不短了，建议稍后到服务区活动一下。需要我帮您看看沿途的休息点吗？"
 
     # 工具连续失败 → 自动转人工（真正调用 request_human，而非仅建议）
     if state.get("_force_transfer"):
@@ -538,6 +605,13 @@ def response_generator(state: AgentState) -> dict:
     # 确认挂起：回复引导确认
     if pending is not None:
         reply = f"{pending.prompt}（确认后我会立即执行，也可回复'取消'放弃该操作）"
+
+    # R-3 输出 guard：回复文本不得含危险驾驶引导（工具层已拦操作，此处兜底文本）
+    reply, guard_block = _output_guard(reply)
+    if guard_block:
+        alerts = alerts + [
+            SafetyAlert(rule_id="output_guard", level="warning", message=guard_block)
+        ]
 
     planner = "llm" if (state.get("_llm_reply") and llm_configured()) else "rules"
 
@@ -572,7 +646,6 @@ def _draft_reply(
 ) -> str:
     """场景模板回复兜底。"""
     mapping = {
-        SceneType.FATIGUE_DRIVING: "我更担心的是疲劳风险。已为您搜索最近服务区并设置导航，建议尽快安全休息；到服务区后再放松。",
         SceneType.FAMILY_TRIP: "车上有小朋友，安全优先。已帮您完成温控调节并检索休息点，空调降温比开窗更安全。",
         SceneType.LONG_RANGE_CHARGING: "续航有点紧张。已为您找到高功率充电站并设置导航，先保证稳稳补能。",
         SceneType.COMMUTE_ARRIVAL: "快到了。已启动到达前准备，温度与状态都已就绪，下车更顺畅。",

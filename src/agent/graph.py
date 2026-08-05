@@ -20,6 +20,11 @@ def _route_after_safety_gate(state: AgentState) -> str:
     return "tool_executor"
 
 
+def _route_after_loader(state: AgentState) -> str:
+    """输入 guard：注入/越狱话术 → 跳过服务编排，直接拒绝回复。"""
+    return "input_blocked" if state.get("_input_blocked") else "mode_resolver"
+
+
 def build_graph() -> StateGraph:
     """构建并编译显式状态机。"""
     workflow = StateGraph(AgentState)
@@ -34,7 +39,14 @@ def build_graph() -> StateGraph:
     workflow.add_node("response_generator", nodes.response_generator)
 
     workflow.add_edge(START, "context_loader")
-    workflow.add_edge("context_loader", "mode_resolver")
+    workflow.add_conditional_edges(
+        "context_loader",
+        _route_after_loader,
+        {
+            "mode_resolver": "mode_resolver",
+            "input_blocked": "response_generator",
+        },
+    )
     workflow.add_edge("mode_resolver", "intent_analyzer")
     workflow.add_edge("intent_analyzer", "plan_generator")
     workflow.add_edge("plan_generator", "safety_gate")

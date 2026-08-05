@@ -18,6 +18,7 @@
       </div>
     </div>
     <div class="topbar-right">
+      <div id="planner-badge" class="planner-badge hidden" title="本轮服务编排来源"><span id="planner-text"></span></div>
       <div class="mode-switch">
         <button id="mode-driver" class="mode-btn active" data-mode="driver">🚗 车主自驾</button>
         <button id="mode-robotaxi" class="mode-btn" data-mode="robotaxi">🚕 Robotaxi</button>
@@ -39,6 +40,11 @@
 
     <!-- 中栏：对话 -->
     <section class="panel chat-panel">
+      <!-- R-6 状态机图面板：8 节点横向流程图，WS 事件高亮当前节点 -->
+      <div class="flow-panel">
+        <div class="flow-title">Agent 状态机</div>
+        <div class="flow" id="flow"></div>
+      </div>
       <div class="panel-title">出行服务对话</div>
       <div id="chat-list" class="chat-list">
         <div class="msg agent">

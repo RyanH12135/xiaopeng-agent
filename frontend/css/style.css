@@ -49,6 +49,14 @@ body {
 .conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .conn-dot.online { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .clock { font-family: var(--font-data); color: var(--muted); font-size: 13px; }
+/* R-5 HUD 徽标：服务编排来源 */
+.planner-badge {
+  font-size: 11px; padding: 3px 10px; border-radius: 12px;
+  border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
+}
+.planner-badge.llm { color: #9f8bff; border-color: #9f8bff55; background: rgba(159, 139, 255, 0.08); }
+.planner-badge.rules { color: var(--warn); border-color: var(--warn); background: rgba(212, 168, 75, 0.08); }
+.planner-badge.hidden { display: none; }
 
 /* ---------- 三栏布局 ---------- */
 .layout { display: grid; grid-template-columns: 280px 1fr 320px; gap: 0; flex: 1; min-height: 0; }
@@ -86,6 +94,27 @@ body {
 
 /* ---------- 中栏：对话 ---------- */
 .chat-panel { display: flex; flex-direction: column; }
+/* R-6 状态机流程条 */
+.flow-panel {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 8px 10px; margin-bottom: 10px; background: rgba(18, 24, 32, 0.6);
+}
+.flow-title { font-size: 11px; color: var(--muted); letter-spacing: 1.5px; margin-bottom: 6px; }
+.flow { display: flex; align-items: center; flex-wrap: nowrap; overflow-x: auto; }
+.f-node {
+  display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted);
+  white-space: nowrap; flex-shrink: 0; transition: color .2s;
+}
+.f-node i {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--bg-2);
+  border: 1px solid var(--line); display: inline-block;
+}
+.f-node.active { color: var(--text); font-weight: 600; }
+.f-node.active i { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.f-node.done { color: var(--muted); }
+.f-node.done i { background: rgba(62, 207, 176, 0.35); border-color: var(--accent); }
+.f-node.error i { background: var(--danger); border-color: var(--danger); animation: alert-flash 1s ease-in-out infinite; }
+.flow-arrow { color: var(--line); font-size: 11px; margin: 0 3px; flex-shrink: 0; }
 .chat-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 0; }
 .msg { display: flex; gap: 8px; max-width: 85%; }
 .msg.user { align-self: flex-end; flex-direction: row-reverse; }
@@ -151,7 +180,14 @@ body {
   border: 1px solid var(--line);
 }
 .safety-item.warning { border-color: var(--warn); background: rgba(212, 168, 75, 0.08); color: #e8d3a0; }
-.safety-item.critical { border-color: var(--danger); background: rgba(232, 106, 106, 0.08); color: #f0b9b9; }
+.safety-item.critical {
+  border-color: var(--danger); background: rgba(232, 106, 106, 0.08); color: #f0b9b9;
+  animation: alert-flash 1.6s ease-in-out infinite;  /* R-5 紧急告警闪烁高亮 */
+}
+@keyframes alert-flash {
+  0%, 100% { box-shadow: 0 0 0 rgba(232, 106, 106, 0); }
+  50% { box-shadow: 0 0 10px rgba(232, 106, 106, 0.45); }
+}
 .safe-ok { color: var(--muted); font-size: 12px; }
 .empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
 /* 禁止动作（大赛要求输出禁止动作，与告警并列展示） */

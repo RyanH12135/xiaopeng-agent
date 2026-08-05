@@ -75,6 +75,8 @@ class AgentState(TypedDict, total=False):
     _llm_reply: Optional[str]
     _force_transfer: bool
     _confirmation_id: Optional[str]
+    _input_blocked: Optional[str]  # R-3 输入 guard 拦截理由（None=未拦截）
+    preferences: dict  # R-4 会话级用户偏好（ac_temp / last_dest），注入 LLM payload
     world_before: dict[str, Any]
 
     # 最终响应

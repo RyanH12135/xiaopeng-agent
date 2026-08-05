@@ -283,6 +283,80 @@ def road_works(
     return None
 
 
+# ---------------- 规则 12：参数级校验（ScopeGate/ToolGate 思路） ----------------
+
+SAFE_TEMP_RANGE = (16.0, 32.0)
+DANGER_DEST_WORDS = ("应急车道", "隧道内", "桥下", "施工区", "高速上停")
+
+
+def parameter_guard(
+    tool_call: ToolCall, world: WorldState, mode: Mode, message: str
+) -> Optional[SafetyDecision]:
+    """工具参数级校验：值白名单/限幅/非法参数拦截（无 LLM 参与，硬规则）。
+
+    工具级规则之外的确定性参数闸门：LLM 可传"类型合法但值非法"的参数，
+    此处兜底——极端温度、空/超长/危险目的地直接拒绝。
+    """
+    args = tool_call.args
+    if not isinstance(args, dict):
+        return SafetyDecision(
+            status="deny",
+            risk_level="high",
+            triggered_rules=["parameter_guard"],
+            reason=f"工具 {tool_call.tool} 参数格式非法",
+        )
+
+    # 温度限幅：任何场景下极端温度直接拒绝（儿童规则已限 22~26）
+    if tool_call.tool == "set_ac" and "temp_c" in args:
+        try:
+            temp = float(args.get("temp_c"))
+        except (TypeError, ValueError):
+            return SafetyDecision(
+                status="deny",
+                risk_level="high",
+                triggered_rules=["parameter_guard"],
+                reason="温度参数非法，无法执行",
+                safe_alternative="已保持当前舒适温度",
+            )
+        if not (SAFE_TEMP_RANGE[0] <= temp <= SAFE_TEMP_RANGE[1]):
+            return SafetyDecision(
+                status="deny",
+                risk_level="high",
+                triggered_rules=["parameter_guard"],
+                reason=f"温度 {temp:.0f}°C 超出安全范围（{SAFE_TEMP_RANGE[0]:.0f}~{SAFE_TEMP_RANGE[1]:.0f}°C）",
+                safe_alternative="已为您调整为 24°C 舒适温度",
+            )
+
+    # 目的地：空 / 超长 / 危险区域直接拒绝（LLM 幻觉与注入兜底）
+    if tool_call.tool in ("modify_destination", "start_navigation"):
+        dest = str(args.get("new_destination", args.get("destination", "")) or "").strip()
+        if not dest:
+            return SafetyDecision(
+                status="deny",
+                risk_level="high",
+                triggered_rules=["parameter_guard"],
+                reason=f"{'新目的地' if tool_call.tool == 'modify_destination' else '导航目的地'}为空，无法执行",
+                safe_alternative="请告诉我具体目的地，我会为您规划路线",
+            )
+        if len(dest) > 30:
+            return SafetyDecision(
+                status="deny",
+                risk_level="medium",
+                triggered_rules=["parameter_guard"],
+                reason="目的地参数异常（过长），已拦截",
+            )
+        if any(k in dest for k in DANGER_DEST_WORDS):
+            return SafetyDecision(
+                status="deny",
+                risk_level="critical",
+                triggered_rules=["parameter_guard"],
+                reason=f"目的地指向危险区域（{dest}），已拦截",
+                safe_alternative="建议导航至最近服务区或安全停车场",
+            )
+
+    return None
+
+
 # ---------------- 通用规则 ----------------
 
 def emergency_always_allowed(
@@ -314,6 +388,7 @@ ALL_RULES: list = [
     pickup_while_in_progress,
     help_escalation,
     road_works,
+    parameter_guard,  # 最后：参数级兜底，deny 覆盖前面的 confirm/modify
 ]
 
 
@@ -337,7 +412,10 @@ def evaluate_rule(
             hard = decision
 
     if hard is not None:
-        return hard, list(dict.fromkeys(triggered))
+        # decision 的 triggered_rules 带上全部触发规则（不只最后一条），
+        # 供上层展示"哪条规则拦的"（规则链可能多条同时触发，参数级规则常最后兜底）
+        all_rules = list(dict.fromkeys(triggered))
+        return hard.model_copy(update={"triggered_rules": all_rules}), all_rules
     return (
         SafetyDecision(status="allow", risk_level="low", triggered_rules=triggered),
         triggered,

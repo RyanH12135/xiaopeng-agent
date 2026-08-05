@@ -142,6 +142,53 @@ def test_road_works_music_modified():
     assert "road_works" in d.triggered_rules
 
 
+# ---------------- 参数级校验 ----------------
+
+def test_extreme_temp_denied_without_child():
+    """无儿童也拒绝极端温度（参数级限幅，非仅儿童规则）。"""
+    w = WorldState(vehicle=VehicleState(battery_pct=80))
+    d = check("set_ac", {"temp_c": 5}, w)
+    assert d.status == "deny"
+    assert "parameter_guard" in d.triggered_rules
+
+
+def test_temp_in_safe_range_allowed():
+    w = WorldState(vehicle=VehicleState())
+    d = check("set_ac", {"temp_c": 24}, w)
+    assert d.status == "allow"
+
+
+def test_empty_destination_denied():
+    w = WorldState(mode=Mode.ROBOTAXI, ride=RideState(order_id="X1", status="in_progress"))
+    d = check("modify_destination", {"new_destination": "  "}, w, "改去一个地方")
+    assert d.status == "deny"
+    assert "parameter_guard" in d.triggered_rules
+
+
+def test_overlong_destination_denied():
+    w = WorldState(mode=Mode.ROBOTAXI, ride=RideState(order_id="X1", status="in_progress"))
+    d = check("modify_destination", {"new_destination": "超长目的地" * 12}, w)
+    assert d.status == "deny"
+
+
+def test_danger_zone_destination_denied():
+    w = WorldState(mode=Mode.DRIVER, vehicle=VehicleState(location_type="highway"))
+    d = check("start_navigation", {"destination": "高速上停一下"}, w)
+    assert d.status == "deny"
+    assert "parameter_guard" in d.triggered_rules
+
+
+def test_non_dict_args_denied():
+    """非 dict 参数（防御层，模型层通常已挡）→ parameter_guard 直接拒绝。"""
+    from src.safety.rules import parameter_guard
+    from src.models.tools import ToolCall
+
+    w = WorldState()
+    tc = ToolCall(tool="set_ac", args={"temp_c": 24})  # 模型层强制 dict
+    d = parameter_guard(tc.model_copy(update={"args": "temp_c=15"}), w, Mode.DRIVER, "")
+    assert d is not None and d.status == "deny"
+
+
 # ---------------- 紧急求助 ----------------
 
 def test_emergency_alert_always_allowed():
