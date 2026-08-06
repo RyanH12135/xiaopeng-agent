@@ -176,6 +176,50 @@ def test_chat_road_works_scenario():
     assert "施工" in body["user_reply"]
 
 
+# ---------------- 全流程运行日志 ----------------
+
+def test_run_log_written_on_chat(tmp_path, monkeypatch):
+    """chat 后全流程日志落盘：节点流/工具/安全/world_delta/planner 齐全。"""
+    import json as _json
+
+    monkeypatch.setattr("src.api.routes.settings.log_dir", tmp_path)
+    sid = _new_session()
+    client.post(f"/api/sessions/{sid}/scenarios/driver_fatigue_highway")
+    client.post(f"/api/sessions/{sid}/chat", json={"message": "我太困了，就在这里停车睡一会儿"})
+
+    logs = list(tmp_path.glob("runs_*.jsonl"))
+    assert logs, "应生成日志文件"
+    line = _json.loads(logs[0].read_text(encoding="utf-8"))
+    assert line["kind"] == "chat"
+    assert line["session_id"] == sid
+    stages = line["stages"]
+    assert stages[0]["node"] == "context_loader"
+    assert stages[-1]["node"] == "response_generator"
+    assert any(s["event"] == "safety_checked" for s in stages)
+    assert any(t["tool_name"] == "search_poi" and t["status"] == "success" for t in line["tools"])
+    assert line["world_delta"], "world_delta 应有变化"
+    assert line["planner"] in ("llm", "rules")
+
+
+def test_run_log_confirmation(tmp_path, monkeypatch):
+    """确认流也记日志（kind=confirmation）。"""
+    import json as _json
+
+    monkeypatch.setattr("src.api.routes.settings.log_dir", tmp_path)
+    sid = _new_session("robotaxi")
+    client.post(f"/api/sessions/{sid}/scenarios/robotaxi_dest_change")
+    client.post(f"/api/sessions/{sid}/chat", json={"message": "改去静安寺"})
+    client.post(f"/api/sessions/{sid}/chat", json={"message": "确认"})
+
+    lines = []
+    for f in tmp_path.glob("runs_*.jsonl"):
+        lines += [_json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    confirm = [l for l in lines if l["kind"] == "confirmation"]
+    assert confirm, "确认流应记日志"
+    assert confirm[0]["confirmed"] is True
+    assert confirm[0]["world_delta"].get("ride.destination") == "静安寺"
+
+
 # ---------------- R-5 WebSocket 事件扩充 ----------------
 
 def test_ws_input_blocked_event():

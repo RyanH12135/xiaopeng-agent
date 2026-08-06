@@ -1,8 +1,10 @@
 """REST API 路由。"""
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -28,6 +30,48 @@ _NODE_EVENT_MAP = {
     "result_validator": "validated",
     "response_generator": "response_completed",
 }
+
+
+def _log_file() -> Path:
+    """全流程日志文件（JSONL，按天分文件）。"""
+    d = settings.log_dir
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"runs_{datetime.now():%Y-%m-%d}.jsonl"
+
+
+def _append_run_log(record: dict) -> None:
+    """追加一条全流程运行日志；日志失败不影响服务。"""
+    try:
+        with open(_log_file(), "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    except Exception:
+        pass
+
+
+def _world_delta(before: dict, after: dict) -> dict:
+    """递归对比 world_before/after，返回变化路径 → 新值（回放状态变化）。"""
+    delta: dict = {}
+
+    def walk(a, b, path: str = "") -> None:
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in set(a) | set(b):
+                walk(a.get(k), b.get(k), f"{path}.{k}" if path else k)
+        elif a != b:
+            delta[path or "<root>"] = b
+
+    walk(before or {}, after or {})
+    return delta
+
+
+def _run_log_base(session_id: str, session, message: str) -> dict:
+    """构造日志公共字段。"""
+    return {
+        "ts": datetime.now().isoformat(),
+        "session_id": session_id,
+        "mode": session.mode.value,
+        "scenario": session.active_scenario,
+        "user_message": message,
+    }
 
 
 def _extract_preferences(response: AgentResponse, prefs: dict) -> dict:
@@ -227,6 +271,9 @@ async def chat(session_id: str, req: ChatRequest):
                     session_id,
                     make_event("response_completed", session_id, {"reply": response.user_reply}),
                 )
+                _append_run_log(
+                    {**_run_log_base(session_id, session, req.message), "kind": "confirmation_expired"}
+                )
                 return response
             # 用户发了新内容 → 当作普通对话继续
         verdict = classify_confirmation(req.message)
@@ -246,9 +293,24 @@ async def chat(session_id: str, req: ChatRequest):
             await MANAGER.emit(
                 session_id, make_event("response_completed", session_id, {"reply": response.user_reply})
             )
+            _append_run_log(
+                {
+                    **_run_log_base(session_id, session, req.message),
+                    "kind": "confirmation",
+                    "confirmed": verdict,
+                    "reply": response.user_reply,
+                    "tools": [t.model_dump(mode="json") for t in response.tool_results],
+                    "world_delta": _world_delta(response.world_before, response.world_after),
+                }
+            )
             return response
 
     # 普通对话（携带多轮历史，支持连续追问；流式推送阶段事件）
+    run_log: dict = {
+        **_run_log_base(session_id, session, req.message),
+        "kind": "chat",
+        "stages": [],
+    }
     last_node_at = time.monotonic()
 
     async def _on_node(node: str, updates: dict) -> None:
@@ -260,6 +322,7 @@ async def chat(session_id: str, req: ChatRequest):
         summary = _stage_summary(node, updates)
         summary["duration_ms"] = int((now - last_node_at) * 1000)  # 节点耗时（演示观感）
         last_node_at = now
+        run_log["stages"].append({"node": node, "event": event, "summary": summary})
         await MANAGER.emit(session_id, make_event(event, session_id, summary))
         # R-5 安全拦截独立事件：deny/escalate 时前端高亮是哪些规则拦截的
         if (
@@ -306,8 +369,29 @@ async def chat(session_id: str, req: ChatRequest):
                     a.level = "warning"
             response.user_reply += "（已提醒过，请尽快休息）"
             session.history[-1] = {"role": "assistant", "content": response.user_reply}
+            run_log["fatigue_anti_spam"] = True
         elif has_critical:
             session.last_fatigue_critical_at = now
+
+    # 全流程运行日志落盘（状态机节点流/工具结果/安全裁决/世界变化/规划器来源）
+    run_log.update(
+        {
+            "planner": response.planner,
+            "model": response.model,
+            "scene": response.scene,
+            "rounds": response.rounds,
+            "reply": response.user_reply,
+            "tools": [t.model_dump(mode="json") for t in response.tool_results],
+            "safety": {
+                "alerts": [a.model_dump(mode="json") for a in response.safety_alerts],
+                "prohibited": [p.model_dump(mode="json") for p in response.prohibited_actions],
+            },
+            "world_delta": _world_delta(response.world_before, response.world_after),
+            "requires_confirmation": response.requires_confirmation,
+            "preferences": dict(session.preferences),
+        }
+    )
+    _append_run_log(run_log)
     return response
 
 

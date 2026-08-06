@@ -12,3 +12,4 @@ submission/
 .idea/
 .vscode/
 docs/video/*.webm
+logs/

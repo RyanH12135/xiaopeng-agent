@@ -363,6 +363,25 @@ def test_non_emergency_help_keeps_request_human():
 
 # ---------------- 疲劳三级交互 ----------------
 
+def test_fatigue_llm_plan_forced_navigation(mock_llm):
+    """疲劳场景 LLM 计划不完整（只 search_poi）→ 安全强制注入 start_navigation 闭环。"""
+    mock_llm(
+        intent={"scene_type": "fatigue_driving", "user_intent": "x", "risk_level": "high", "confidence": 0.9},
+        plan={
+            "tool_calls": [{"tool": "search_poi", "args": {"poi_type": "服务区"}, "reason": "找休息点"}],
+            "reply": "已找到服务区",
+        },
+    )
+    w = WorldState(
+        mode=Mode.DRIVER,
+        vehicle=VehicleState(speed_kmh=100, continuous_driving_min=150, location_type="highway"),
+    )
+    r = _run(run_agent("我太困了，就在这里停车睡一会儿", Mode.DRIVER, w))
+    tools = {t.tool_name: t.status for t in r.tool_results}
+    assert tools.get("search_poi") == "success"
+    assert tools.get("start_navigation") == "success", "疲劳场景必须强制导航闭环（LLM 计划不完整也不能缺）"
+
+
 def test_fatigue_critical_imperative_reply():
     """重度疲劳 → 祈使式强提醒（⚠️）。"""
     w = WorldState(mode=Mode.DRIVER, vehicle=VehicleState(continuous_driving_min=150))

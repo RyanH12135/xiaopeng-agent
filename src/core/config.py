@@ -24,6 +24,7 @@ class Settings:
         self.max_agent_rounds: int = int(os.getenv("MAX_AGENT_ROUNDS", "3"))
         self.max_revisions: int = int(os.getenv("MAX_REVISIONS", "2"))
         self.fatigue_threshold_min: int = int(os.getenv("FATIGUE_THRESHOLD_MIN", "120"))
+        self.log_dir: Path = Path(os.getenv("LOG_DIR", str(ROOT_DIR / "logs")))  # 全流程运行日志
         self.host: str = os.getenv("HOST", "0.0.0.0")
         self.port: int = int(os.getenv("PORT", "8000"))
 

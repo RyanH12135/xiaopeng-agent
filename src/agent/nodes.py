@@ -188,6 +188,10 @@ def _enforce_safety_plan(
             extra.append(
                 ToolCall(tool="search_poi", args={"poi_type": "服务区"}, reason="安全强制：疲劳场景先搜索休息点", status="planned")
             )
+        if "start_navigation" not in names:
+            extra.append(
+                ToolCall(tool="start_navigation", args={"destination": "太湖服务区"}, reason="安全强制：疲劳场景必须引导导航至休息点（闭环）", status="planned")
+            )
     if scene == SceneType.FAMILY_TRIP or world.vehicle.child_seat_occupied:
         if "search_poi" not in names:
             extra.append(
