@@ -201,7 +201,8 @@ server {
 
 
 def cmd_verify(client: paramiko.SSHClient) -> None:
-    for url in [f"http://{HOST}/api/health", f"http://{HOST}/"]:
+    # 服务在 8080 高位端口（80/443 需备案，IP 直访用高位端口合法常规）
+    for url in [f"http://{HOST}:8080/api/health", f"http://{HOST}:8080/"]:
         code, out, err = run(client, f"curl -s -o /dev/null -w '%{{http_code}} %{{size_download}}B %{{time_total}}s' --max-time 15 {url}", timeout=30)
         print(f"{url} -> {out or err}")
 
