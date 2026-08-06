@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+from ..models.schemas import Mode
 from ..models.tools import ToolMetadata, ToolSpec
 
 TOOL_METADATA: dict[str, ToolMetadata] = {
@@ -122,6 +123,15 @@ TOOL_METADATA: dict[str, ToolMetadata] = {
         reversible=False,
         description="触发紧急求助：联系平台与应急中心",
     ),
+    "check_departure": ToolMetadata(
+        name="check_departure",
+        category="vehicle",
+        allowed_modes=["driver"],
+        operation_type="read",
+        risk_level="low",
+        reversible=True,
+        description="离车检查：车窗/灯光/遗留物品/电量（离车后关怀）",
+    ),
 }
 
 # 工具参数 schema（提供给 LLM 生成合法参数）
@@ -193,6 +203,11 @@ TOOL_PARAM_SCHEMAS: dict[str, dict] = {
         "properties": {"alert_type": {"type": "string", "description": "如'乘客紧急不适'/'人身危险'/'车辆故障'"}},
         "required": ["alert_type"],
     },
+    "check_departure": {
+        "type": "object",
+        "properties": {"windows_closed": {"type": "boolean", "description": "车窗是否已关闭"}, "left_items": {"type": "boolean", "description": "是否有遗留物品"}, "lights_on": {"type": "boolean", "description": "车灯是否开启"}},
+        "required": [],
+    },
 }
 
 
@@ -206,3 +221,8 @@ def tool_specs() -> list[ToolSpec]:
         )
         for m in TOOL_METADATA.values()
     ]
+
+
+def available_tools_for(mode: Mode) -> list[str]:
+    """按模式注入工具子集（研究：工具 >10-15 个 LLM 选错率显著上升，Arm 监督者模式）。"""
+    return [m.name for m in TOOL_METADATA.values() if mode.value in m.allowed_modes]

@@ -163,7 +163,8 @@
             .join(" ");
           typing(true, done ? `正在执行：${done}` : "正在执行服务工具…");
         } else if (STAGE_LABEL[event.event]) {
-          typing(true, STAGE_LABEL[event.event]);
+          const ms = event.data && event.data.duration_ms;
+          typing(true, STAGE_LABEL[event.event] + (ms ? `（${ms}ms）` : ""));
         } else if (event.event === "response_completed") {
           typing(false);
         }
@@ -173,12 +174,51 @@
 
   // ---------------- 场景 ----------------
 
+  let SCENARIOS = [];  // 场景卡索引（自动演示用）
+
+  const DEMO_SCRIPT = [
+    { scenario: "driver_fatigue_highway", note: "🚦 安全拦截：危险停车被拒 → 引导服务区" },
+    { scenario: "road_works", note: "🪧 施工预警：变道被拦，改查路况保安全" },
+    { scenario: "family_trip", note: "👶 参数级拦截：15°C 被拒 → 安全温度方案" },
+    { scenario: "low_battery_charging", note: "🔋 充电规划：找站 + 导航闭环" },
+    { scenario: "post_crash", note: "🚨 事故分步引导 + 紧急升级" },
+    { scenario: "proactive_commute", note: "☔ 主动服务：不等指令，组合服务开口" },
+    { scenario: "departure_care", note: "🚗 离车关怀：自动关窗 + 遗留提醒" },
+    { scenario: "robotaxi_dest_change", note: "🤖 确认流：改目的地需二次确认" },
+    { scenario: "passenger_unwell", note: "🤖 乘客不适 → 转人工坐席" },
+    { scenario: "pickup_in_progress", note: "🤖 上车点异常 → 人工协调改点" },
+  ];
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function runAutoDemo() {
+    const btn = $("auto-demo-btn");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    for (const step of DEMO_SCRIPT) {
+      const card = SCENARIOS.find((s) => s.id === step.scenario);
+      if (!card) continue;
+      addSystemMsg(`🎬 ${step.note}`);
+      await activateScenario(card);  // 激活 → 自动发示例话语 → 等响应渲染完成
+      // 确认流自动走完（改目的地等 confirm 场景展示二次确认闭环）
+      if (!$("confirm-overlay").classList.contains("hidden")) {
+        await sleep(800);
+        $("confirm-yes").click();
+        await sleep(6000);  // 等确认执行响应（含 LLM 路径）
+      }
+      await sleep(1200);  // 停顿让评委看清结果
+    }
+    addSystemMsg("✅ 自动演示完成，可点击下方场景继续体验");
+    btn.disabled = false;
+  }
+
   const MODE_GROUP = {
     driver: { label: "🚗 车主自驾", items: [] },
     robotaxi: { label: "🤖 Robotaxi 乘客", items: [] },
   };
 
   function renderScenarioButtons(scenarios) {
+    SCENARIOS = scenarios;
     const box = $("scenario-buttons");
     box.innerHTML = "";
     const groups = {
@@ -543,6 +583,7 @@
 
   // ---------------- 事件绑定 ----------------
 
+  $("auto-demo-btn").onclick = runAutoDemo;
   sendBtn.onclick = () => {
     const text = input.value;
     input.value = "";

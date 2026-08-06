@@ -1,6 +1,7 @@
 """REST API 路由。"""
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -248,11 +249,17 @@ async def chat(session_id: str, req: ChatRequest):
             return response
 
     # 普通对话（携带多轮历史，支持连续追问；流式推送阶段事件）
+    last_node_at = time.monotonic()
+
     async def _on_node(node: str, updates: dict) -> None:
+        nonlocal last_node_at
+        now = time.monotonic()
         event = _NODE_EVENT_MAP.get(node)
         if event is None:
             return
         summary = _stage_summary(node, updates)
+        summary["duration_ms"] = int((now - last_node_at) * 1000)  # 节点耗时（演示观感）
+        last_node_at = now
         await MANAGER.emit(session_id, make_event(event, session_id, summary))
         # R-5 安全拦截独立事件：deny/escalate 时前端高亮是哪些规则拦截的
         if (

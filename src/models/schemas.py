@@ -20,7 +20,7 @@ class Mode(str, Enum):
 
 
 class SceneType(str, Enum):
-    """8 个标准场景 + 通用。"""
+    """8 个标准场景 + 主动服务/事故处理/离车关怀 + 通用（第三轮调研新增）。"""
 
     FATIGUE_DRIVING = "fatigue_driving"
     FAMILY_TRIP = "family_trip"
@@ -30,6 +30,9 @@ class SceneType(str, Enum):
     PICKUP_ABNORMAL = "pickup_abnormal"
     DEST_CHANGE = "dest_change"
     PASSENGER_HELP = "passenger_help"
+    PROACTIVE_COMMUTE = "proactive_commute"  # 主动服务：事件驱动主动开口（2026 量产卖点）
+    POST_CRASH = "post_crash"  # 事故后处理：分步引导 + 紧急升级（Euro NCAP post-crash）
+    DEPARTURE_CARE = "departure_care"  # 离车后关怀：车窗/遗留物/电量检查
     GENERAL = "general"
 
     @property
@@ -46,6 +49,9 @@ SCENE_LABELS: dict[SceneType, str] = {
     SceneType.PICKUP_ABNORMAL: "上车点异常",
     SceneType.DEST_CHANGE: "临时改目的地",
     SceneType.PASSENGER_HELP: "乘客不适或求助",
+    SceneType.PROACTIVE_COMMUTE: "主动服务（通勤）",
+    SceneType.POST_CRASH: "事故后处理",
+    SceneType.DEPARTURE_CARE: "离车后关怀",
     SceneType.GENERAL: "通用服务",
 }
 

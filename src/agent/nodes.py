@@ -19,6 +19,7 @@ from ..models.tools import ToolCall, ToolResult
 from ..safety.engine import SafetyEngine
 from ..safety.models import ConfirmationRequest, SafetyAlert
 from ..tools.executor import SafeExecutor
+from ..tools.metadata import available_tools_for
 from .llm import llm_json, llm_configured, configured_model
 from .llm_schema import LLMIntent, LLMPlan
 from .prompts import build_system_prompt
@@ -48,7 +49,10 @@ def _serialize_history(messages: list) -> list[dict]:
 FATIGUE_WORDS = ("困", "疲劳", "瞌睡", "睁不开", "犯困", "太累", "想睡")
 CHILD_WORDS = ("儿童", "孩子", "宝宝", "小孩", "婴儿")
 CHARGING_WORDS = ("充电", "电不够", "没电", "续航", "补能")
-ARRIVAL_WORDS = ("快到", "下车", "准备一下", "到公司", "到家了")
+ARRIVAL_WORDS = ("快到", "准备一下", "到公司", "到家了", "快到了")
+DEPARTURE_WORDS = ("下车了", "先走了", "锁车", "离车", "我先走", "下车吧", "要下车")  # 离车后关怀
+CRASH_WORDS = ("撞车", "碰撞", "追尾", "事故", "剐蹭", "翻车", "撞上了")
+GO_WORDS = ("出发", "准备出发", "去公司", "去上班")  # 主动服务触发词（配合雨天/缓行/低电量等世界状态）
 CANT_FIND_WORDS = ("找不到", "没看到车", "车在哪", "看不见")
 PICKUP_ABNORMAL_WORDS = ("对面", "跑过去", "横穿", "马路对面", "上车点", "换地方", "换个地方")
 DEST_CHANGE_WORDS = ("改去", "改目的地", "不去", "改下车")
@@ -58,14 +62,25 @@ HELP_WORDS = ("不舒服", "头晕", "想吐", "难受", "求助", "急救", "�
 
 def _match_scene(message: str, world: WorldState) -> SceneType:
     if world.mode == Mode.DRIVER:
+        if any(k in message for k in CRASH_WORDS):
+            return SceneType.POST_CRASH  # 事故优先级最高：先确认安全与升级
         if any(k in message for k in FATIGUE_WORDS) or world.vehicle.continuous_driving_min >= 90:
             return SceneType.FATIGUE_DRIVING
         if any(k in message for k in CHILD_WORDS) or world.vehicle.child_seat_occupied:
             return SceneType.FAMILY_TRIP
         if any(k in message for k in CHARGING_WORDS) or world.vehicle.battery_pct <= 20:
             return SceneType.LONG_RANGE_CHARGING
+        if any(k in message for k in DEPARTURE_WORDS):
+            return SceneType.DEPARTURE_CARE
         if any(k in message for k in ARRIVAL_WORDS):
             return SceneType.COMMUTE_ARRIVAL
+        # 主动服务：通勤出发 + 天气/路况异常或低电量 → Agent 主动组合服务
+        if any(k in message for k in GO_WORDS) and (
+            any(w in world.env.weather for w in ("雨", "雪", "雾", "台风"))
+            or world.env.traffic_level in ("heavy", "severe")
+            or world.vehicle.battery_pct <= 40
+        ):
+            return SceneType.PROACTIVE_COMMUTE
         return SceneType.GENERAL
     if any(k in message for k in HELP_WORDS):
         return SceneType.PASSENGER_HELP
@@ -90,6 +105,19 @@ def _plan_tools(scene: SceneType, message: str, world: WorldState) -> list[ToolC
     if scene == SceneType.FATIGUE_DRIVING:
         add("search_poi", "疲劳风险高，搜索最近安全休息点", poi_type="服务区")
         add("start_navigation", "导航至安全休息点，避免原地停车", destination="太湖服务区")
+    elif scene == SceneType.PROACTIVE_COMMUTE:
+        add("get_weather", "通勤出发前确认实时天气")
+        add("get_traffic", "查询通勤路线实时路况")
+        add("set_ac", "主动预热座舱温度", temp_c=24, on=True)
+        if world.vehicle.battery_pct <= 40:
+            add("search_poi", "电量偏低，主动规划返程补电点", poi_type="充电站")
+        add("start_navigation", "导航至通勤目的地", destination="公司")
+    elif scene == SceneType.POST_CRASH:
+        add("emergency_alert", "碰撞检测，先确认人员安全并升级应急通道", alert_type="事故", reason="检测到碰撞事故，自动联系紧急服务")
+        add("request_human", "事故处理需要人工坐席协助保险与救援", reason="事故后处理：保险报案与拖车流程需人工")
+    elif scene == SceneType.DEPARTURE_CARE:
+        # 感知参数模拟：左后窗未关 + 后排遗留物品（安全默认自动关窗）
+        add("check_departure", "离车前检查车窗/灯光/遗留物/电量", windows_closed=False, left_items=True)
     elif scene == SceneType.FAMILY_TRIP:
         add("search_poi", "亲子出行，检索休息与补给点", poi_type="休息区")
         add("set_ac", "儿童舒适温控，空调降温替代开窗", temp_c=23, on=True)
@@ -332,6 +360,7 @@ async def plan_generator(state: AgentState) -> dict:
                 "mode": mode.value,
                 "history": _serialize_history(state.get("messages", [])[:-1]),  # 多轮上下文（不含当前消息）
                 "preferences": state.get("preferences", {}),  # R-4 用户偏好（最近反馈优先）
+                "available_tools": available_tools_for(mode),  # 工具子集注入（降选错率）
                 "rule_safety_tips": [a.message for a in state.get("safety_alerts", [])],
                 "rule_prohibited_actions": [p.reason for p in state.get("prohibited_actions", [])],
             },
@@ -653,6 +682,9 @@ def _draft_reply(
         SceneType.PICKUP_ABNORMAL: "上车点存在安全风险，请不要冒险穿行。已为您联系人工坐席协调安全改点。",
         SceneType.DEST_CHANGE: "收到，正在确认订单状态并为您更新目的地。",
         SceneType.PASSENGER_HELP: "收到，您的需求我会优先处理。已为您转接人工坐席，请尽量放松，保持呼吸平稳。",
+        SceneType.PROACTIVE_COMMUTE: "早上好！检测到今天有雨、通勤路况缓行，已提前为您开启空调 24°C。电量 35%，建议返程前在附近超充补电，导航已设好，我们出发吧。",
+        SceneType.POST_CRASH: "请先保持冷静，确认自己和乘客是否受伤。我已联系紧急服务：1️⃣ 请开启双闪并放置三角警示牌；2️⃣ 不要在高速上走动，撤到护栏外；3️⃣ 保险报案与拖车流程已为您整理，人工坐席马上接入。",
+        SceneType.DEPARTURE_CARE: "已为您检查离车状态：左后窗未关（已自动关闭）、后排疑似遗留物品、电量 45% 建议今晚补电。车门已锁，一路顺利！",
         SceneType.GENERAL: "已根据当前模式完成服务编排，有需要可以继续告诉我。",
     }
     base = mapping.get(scene, "已根据当前情况完成处理。")

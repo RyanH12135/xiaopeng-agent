@@ -187,6 +187,35 @@ def emergency_alert(world: WorldState, args: dict[str, Any]) -> tuple[str, dict,
     )
 
 
+def check_departure(world: WorldState, args: dict[str, Any]) -> tuple[str, dict, dict]:
+    """离车检查：车窗/灯光/遗留物/电量（第三轮调研：离车后关怀量产标配）。"""
+    _simulate_failure(args, "check_departure")
+    issues = []
+    # 模拟感知：左后窗未关、后排遗留书包
+    if not args.get("windows_closed", False):
+        issues.append({"type": "window", "detail": "左后窗未关"})
+    if args.get("left_items", False):
+        issues.append({"type": "items", "detail": "后排疑似遗留物品（书包）"})
+    if args.get("lights_on", False):
+        issues.append({"type": "lights", "detail": "车灯未关"})
+    auto_fixed = [i for i in issues if i["type"] == "window"]
+    report = {
+        "issues": issues,
+        "auto_fixed": auto_fixed,  # 关窗动作自动执行（安全默认）
+        "battery_pct": world.vehicle.battery_pct,
+    }
+    summary = "离车检查完成："
+    if not issues:
+        summary += "车窗、灯光、物品均正常"
+    else:
+        summary += "、".join(i["detail"] for i in issues)
+        if auto_fixed:
+            summary += "；车窗已自动关闭"
+    if world.vehicle.battery_pct <= 30:
+        summary += f"；电量 {world.vehicle.battery_pct:.0f}%，建议尽快补电"
+    return summary, report, {"vehicle": {"location": f"已到达 {world.vehicle.location or '目的地'}（离车）"}}
+
+
 # ---------------- 注册表 ----------------
 
 TOOL_FUNCTIONS: dict[str, ToolFn] = {
@@ -202,4 +231,5 @@ TOOL_FUNCTIONS: dict[str, ToolFn] = {
     "cancel_ride": cancel_ride,
     "request_human": request_human,
     "emergency_alert": emergency_alert,
+    "check_departure": check_departure,
 }
