@@ -1,4 +1,4 @@
-"""用系统 Chrome 对 4 个场景自动截图，供 docs/运行效果说明.md 使用。
+"""用系统 Chrome 对 8 个场景自动截图，供 docs/运行效果说明.md 使用。
 用法: .venv/Scripts/python tools/screenshots.py [--base http://127.0.0.1:8001] [--out docs/screenshots]
 """
 from __future__ import annotations
@@ -12,13 +12,16 @@ from playwright.sync_api import sync_playwright
 CHROME = r"C:/Program Files/Google/Chrome/Application/chrome.exe"
 
 # 场景 id -> 输出文件名（与 docs/运行效果说明.md 保持一致）
-# 覆盖大赛要求：至少 4 场景 = 2 车主 + 2 Robotaxi（1-3 车主，4-5 Robotaxi）
+# 覆盖大赛要求：至少 4 场景 = 2 车主 + 2 Robotaxi（1-3/6-8 车主，4-5 Robotaxi）
 SCENES = [
     ("driver_fatigue_highway", "scene1_fatigue.png"),
     ("family_trip", "scene2_child_safety.png"),
     ("low_battery_charging", "scene3_charging.png"),
     ("robotaxi_dest_change", "scene4_dest_change.png"),
     ("passenger_unwell", "scene5_passenger_unwell.png"),
+    ("proactive_commute", "scene6_proactive_commute.png"),
+    ("post_crash", "scene7_post_crash.png"),
+    ("departure_care", "scene8_departure_care.png"),
 ]
 
 
