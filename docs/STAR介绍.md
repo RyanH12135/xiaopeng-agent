@@ -101,4 +101,4 @@ context_loader → mode_resolver → intent_analyzer → plan_generator
   - 本地一键体验：`python run.py` 打开浏览器即可；
   - 演示视频：`docs/video/demo.mp4`（3.2 分钟，12 场景 + 注入拦截演示全流程）。
 - **提交材料就绪**：技术方案报告 PDF（`docs/技术方案报告.pdf`，3 页）、运行效果说明
-  （5 张截图，3 车主 + 2 Robotaxi，满足"2 车主 + 2 Robotaxi"要求）、118 个测试用例全绿。
+  （8 张截图，6 车主 + 2 Robotaxi，满足"2 车主 + 2 Robotaxi"要求）、118 个测试用例全绿。

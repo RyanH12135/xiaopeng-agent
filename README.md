@@ -14,7 +14,8 @@
 - **主动服务**：通勤/雨天/低电量等事件驱动，Agent 不等指令主动组合服务（2026 量产主流卖点）
 - **13 个模拟工具**：车控 / 导航 / Robotaxi / 安全服务四类，统一 ToolMetadata + ToolResult + state_patch；LLM 按模式注入工具子集（降选错率）
 - **15 个一键演示场景**（覆盖大赛全部推荐标准场景 + 主动服务/事故处理/离车关怀）：场景按钮一键加载，前端「▶ 自动演示」按剧本跑完 10 个闭环
-- **115 个测试用例**全绿：轨迹级断言（工具序列+参数）、护栏良性样本（不误伤）、LLM 路径 canned JSON mock
+- **118 个测试用例**全绿：轨迹级断言（工具序列+参数）、护栏良性样本（不误伤）、LLM 路径 canned JSON mock
+- **公网体验地址**：http://115.29.196.253:8080（线上为最新版本，可直接演示）
 
 ## 架构
 
@@ -53,9 +54,9 @@ python run.py
 
 | 赛题能力 | 本作品实现 |
 |---|---|
-| 场景理解 | 8 标准场景 + 主动服务/事故/离车共 11 类场景；LLM 意图增强 + 规则兜底（双规划器） |
+| 场景理解 | 15 个演示场景（9 车主 + 6 Robotaxi，含主动服务/事故/离车）；LLM 意图增强 + 规则兜底（双规划器） |
 | 服务编排 | 8 节点显式状态机；规则工具链模板 + LLM 组合调用；复合指令拆多工具并行 |
-| 安全边界 | 五级裁决 + 10+ 硬规则 + 参数级校验 + 输入/输出双端 guard + 疲劳三级 + 确认流；前端高亮拦截与禁止动作 |
+| 安全边界 | 五级裁决 + 11 条硬规则（含参数级校验）+ 紧急放行通道 + 输入/输出双端 guard + 疲劳三级 + 确认流；前端高亮拦截与禁止动作 |
 | 结果输出 | 结构化输出（reply / service_plan / tool_results / forbidden_actions / world_before_after / risk_level），前端逐节点展示 |
 | 可体验呈现 | 座舱 HUD 前端 + 实时状态机图 + WS 阶段事件 + planner 徽标 + 自动演示 + 录屏脚本 |
 
@@ -73,7 +74,7 @@ python run.py
 | GET | `/api/health` | 健康检查（含 LLM 配置状态） |
 | WS | `/ws/{sid}` | 实时事件推送（input_checked/safety_blocked 等，含节点耗时） |
 
-## 安全规则（核心 10 条 + 扩展）
+## 安全规则（11 条核心 + 紧急放行通道）
 
 | # | 规则 | 模式 | 决策 |
 |---|---|---|---|
@@ -96,8 +97,8 @@ python run.py
 .\.venv\Scripts\python -m pytest tests\ -q
 ```
 
-115 个用例：工具层（正常/非法参数/模式越权/模拟失败/状态更新）、
-安全层（规则 + LLM 不可覆盖硬规则 + 良性样本不误伤）、Agent 层（全链路/确认与拒绝/疲劳三级/注入拦截/偏好记忆/轨迹断言/Session 隔离）、API 层（会话/场景/确认流/过期/WS 事件）。
+118 个用例：工具层（正常/非法参数/模式越权/模拟失败/状态更新）、
+安全层（规则 + LLM 不可覆盖硬规则 + 良性样本不误伤 + 参数级校验）、Agent 层（全链路/确认与拒绝/疲劳三级+防打扰/注入拦截/偏好记忆/轨迹断言/强制导航闭环/三新场景/Session 隔离）、API 层（会话/场景/确认流/过期/WS 事件/全流程日志）。
 测试默认强制规则规划器（确定性、无网络、无成本），LLM 路径用 canned JSON mock 覆盖（tests/conftest.py）。
 
 ## 项目结构
@@ -112,7 +113,7 @@ src/
 └── models/         # 领域模型（state/tools/schemas）
 frontend/           # 座舱 HUD 模拟界面（状态机图/planner 徽标/自动演示）
 scenarios/          # 15 个演示场景（含 expected 预期）
-tests/              # 115 个测试用例
+tests/              # 118 个测试用例
 deploy/             # Docker 部署
 tools/              # api_smoke.py / screenshots.py / record_demo.py / frontend_check_r56.py 等
 ```
@@ -120,7 +121,7 @@ tools/              # api_smoke.py / screenshots.py / record_demo.py / frontend_
 ## 项目文档
 
 - [docs/STAR介绍.md](docs/STAR介绍.md) — 参赛 STAR 介绍
-- [docs/技术方案报告.pdf](docs/技术方案报告.pdf) — 技术方案报告 PDF（提交版，2 页）
+- [docs/技术方案报告.pdf](docs/技术方案报告.pdf) — 技术方案报告 PDF（提交版，3 页）
 - [docs/运行效果说明.md](docs/运行效果说明.md) — 场景运行效果 + 截图
 - [docs/演示视频脚本.md](docs/演示视频脚本.md) — 演示视频分镜（已按此自动录制）
 - [docs/video/demo.mp4](docs/video/demo.mp4) — 演示视频
