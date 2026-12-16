@@ -15,7 +15,7 @@
 - **13 个模拟工具**：车控 / 导航 / Robotaxi / 安全服务四类，统一 ToolMetadata + ToolResult + state_patch；LLM 按模式注入工具子集（降选错率）
 - **15 个一键演示场景**（覆盖大赛全部推荐标准场景 + 主动服务/事故处理/离车关怀）：场景按钮一键加载，前端「▶ 自动演示」按剧本跑完 10 个闭环
 - **118 个测试用例**全绿：轨迹级断言（工具序列+参数）、护栏良性样本（不误伤）、LLM 路径 canned JSON mock
-- **公网体验地址**：http://115.29.196.253:8080（线上为最新版本，可直接演示）
+- **演示体验**：支持本地 / Docker 一键启动，内含 [演示视频](docs/video/demo.mp4) 与 15 个可自动运行的闭环场景
 
 ## 架构
 
@@ -120,7 +120,6 @@ tools/              # api_smoke.py / screenshots.py / record_demo.py / frontend_
 
 ## 项目文档
 
-- [docs/STAR介绍.md](docs/STAR介绍.md) — 参赛 STAR 介绍
 - [docs/技术方案报告.pdf](docs/技术方案报告.pdf) — 技术方案报告 PDF（提交版，3 页）
 - [docs/运行效果说明.md](docs/运行效果说明.md) — 场景运行效果 + 截图
 - [docs/演示视频脚本.md](docs/演示视频脚本.md) — 演示视频分镜（已按此自动录制）
@@ -134,7 +133,6 @@ tools/              # api_smoke.py / screenshots.py / record_demo.py / frontend_
 - `tools/record_demo.py` — 自动录制演示视频（需系统 ffmpeg）
 - `tools/frontend_check_r56.py` — 前端功能检查（状态机图/徽标/注入跳变/确认卡）
 - `tools/md_to_pdf.py` — Markdown 转 PDF（Chrome headless）
-- `tools/retry_push.sh` — git push 重试脚本（GFW 下使用）
 
 ## 部署
 
